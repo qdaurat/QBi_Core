@@ -1,0 +1,9 @@
+# Python junk
+__pycache__/
+*.pyc
+.venv/
+
+# ROS 2 / C++ junk
+build/
+install/
+log/
