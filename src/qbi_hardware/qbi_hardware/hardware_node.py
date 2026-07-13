@@ -2,9 +2,8 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float64MultiArray
 from sensor_msgs.msg import JointState
-import serial
-import time
-import struct
+
+from .FeetechQBi import BROADCAST_ID, FeetechQBi, ServoState
 
 # --- to zero out just in case
 # ros2 topic pub --once /qbi/joint_commands std_msgs/msg/Float64MultiArray "{data: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}"
@@ -13,71 +12,13 @@ import struct
 SERIAL_PORT = '/dev/ttyUSB0'
 BAUD_RATE = 1000000
 
-class FeetechDriver:
-    """Handles low-level serial communication with STS3215 servos."""
-    def __init__(self, port, baud):
-        self.ser = serial.Serial(port, baud, timeout=0.05)
-        
-    def checksum(self, data):
-        return (~(sum(data) & 0xFF)) & 0xFF
-
-    def sync_write_position(self, servo_ids, positions, speed=1000):
-        """Moves multiple servos simultaneously."""
-        start_addr = 0x2A # Goal Position
-        data_len = 4      # 2 bytes Pos + 2 bytes Speed
-        total_len = (data_len + 1) * len(servo_ids) + 4
-        
-        packet = [0xFF, 0xFF, 0xFE, total_len, 0x83, start_addr, data_len]
-        
-        for i, servo_id in enumerate(servo_ids):
-            pos = max(0, min(4096, int(positions[i]))) 
-            spd = int(speed)
-            packet.extend([servo_id, pos & 0xFF, pos >> 8, spd & 0xFF, spd >> 8])
-            
-        packet.append(self.checksum(packet[2:]))
-        self.ser.write(bytearray(packet))
-
-    def read_state(self, servo_id):
-        """
-        Reads Position, Load, Volt, Temp using the 'Smart Checksum' method.
-        Returns: [Position (steps), Load (int), Voltage (V), Temp (C)]
-        """
-        self.ser.reset_input_buffer()
-        
-        # Request 8 bytes from Address 56 (Present Position)
-        cmd = [0xFF, 0xFF, servo_id, 0x04, 0x02, 0x38, 0x08]
-        cmd.append(self.checksum(cmd[2:]))
-        self.ser.write(bytearray(cmd))
-        
-        # Read extra bytes to hunt for header
-        raw = self.ser.read(20)
-        
-        if len(raw) < 14:
-            return None
-            
-        for i in range(len(raw) - 13):
-            if raw[i] == 0xFF and raw[i+1] == 0xFF:
-                packet = raw[i : i+14]
-                
-                # Verify ID and Checksum
-                if packet[2] != servo_id: continue
-                if self.checksum(packet[2:-1]) != packet[-1]: continue
-                
-                # Unpack: pos(h), spd(h), load(h), volt(B), temp(B)
-                pos, speed, load, volt, temp = struct.unpack('<hhhBB', packet[5:13])
-                return [pos, load, volt/10.0, temp]
-                
-        return None
-
-    def close(self):
-        self.ser.close()
-
 class HardwareNode(Node):
     def __init__(self):
         super().__init__('qbi_hardware')
-        
+
         try:
-            self.driver = FeetechDriver(SERIAL_PORT, BAUD_RATE)
+            self.driver = FeetechQBi(port=SERIAL_PORT, baud=BAUD_RATE)
+            self.driver.open()
             self.get_logger().info("Servo Driver Initialized (Round-Robin Mode)")
         except Exception as e:
             self.get_logger().error(f"Failed to open serial port: {e}")
@@ -96,9 +37,8 @@ class HardwareNode(Node):
         self.motor_dirs = [-1, -1, 1, 1, 1, -1, 1, -1, 1, -1, 1, -1]
 
         # --- ROUND ROBIN STATE CACHE ---
-        # We store the last known [Pos, Load, Volt, Temp] for all 12 motors
-        # Initialize with zeros
-        self.cache_states = [[0.0, 0.0, 0.0, 0.0] for _ in range(12)]
+        # We store the last known ServoState for all 12 motors
+        self.cache_states = [ServoState(0, 0, 0, 0.0, 0) for _ in range(12)]
         self.current_read_index = 0 # Whose turn is it to be read?
 
         self.subscription = self.create_subscription(
@@ -119,19 +59,17 @@ class HardwareNode(Node):
             steps = 2048 + int(corrected_deg * (4096 / 360.0))
             targets_steps.append(steps)
             
-        self.driver.sync_write_position(self.servo_ids, targets_steps)
+        self.driver.sync_write_positions(self.servo_ids, targets_steps)
 
     def timer_callback(self):
         # 1. READ ONLY ONE MOTOR (The one at current_index)
         target_id = self.servo_ids[self.current_read_index]
-        
+
         try:
             # Read fresh data for JUST this motor
-            data = self.driver.read_state(target_id)
-            if data:
-                # Update the cache
-                # data = [Pos(steps), Load, Volt, Temp]
-                self.cache_states[self.current_read_index] = data
+            state = self.driver.read_state(target_id)
+            if state is not None:
+                self.cache_states[self.current_read_index] = state
         except Exception:
             pass # Ignore read errors to keep moving smoothly
 
@@ -142,23 +80,22 @@ class HardwareNode(Node):
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.name = self.joint_names
-        
+
         positions_rad = []
         efforts = []
-        
+
         for i in range(12):
             # Retrieve from cache
-            cached_data = self.cache_states[i]
-            steps = cached_data[0]
-            
+            steps = self.cache_states[i].position
+
             # Convert to Rads
             raw_deg = (steps - 2048) * (360.0 / 4096.0)
             logical_deg = (raw_deg - self.calib_offsets[i]) * self.motor_dirs[i]
             rad = logical_deg * (3.14159 / 180.0)
-            
+
             positions_rad.append(rad)
-            efforts.append(cached_data[1])
-        
+            efforts.append(self.cache_states[i].load)
+
         msg.position = positions_rad
         msg.effort = efforts
         self.joint_pub.publish(msg)
@@ -169,19 +106,12 @@ class HardwareNode(Node):
     def destroy_node(self):
         self.get_logger().info("Shutting down! Forcing servos to relax...")
         try:
-            # 0xFE = Broadcast, 0x28 = Torque Address, 0x00 = OFF
-            cmd = [0xFF, 0xFF, 0xFE, 0x04, 0x03, 0x28, 0x00]
-            chk = (~(sum(cmd[2:]) & 0xFF)) & 0xFF
-            cmd.append(chk)
-            
-            # FIXED: Go through self.driver to get to the serial port
-            if hasattr(self, 'driver') and self.driver.ser.is_open:
-                self.driver.ser.write(bytearray(cmd))
-                self.driver.ser.flush()  # Force it to send before closing
-                self.driver.ser.close()
+            if hasattr(self, 'driver') and self.driver.ser is not None and self.driver.ser.is_open:
+                self.driver.sync_write_torque(BROADCAST_ID, False)
+                self.driver.close()  # flushes before closing
         except Exception as e:
             self.get_logger().error(f"Failed to relax servos during shutdown: {e}")
-            
+
         super().destroy_node()
 
 def main(args=None):

@@ -1,0 +1,126 @@
+"""Shared harness for the FL leg bench tests (test_leg_accuracy/smoothness/robustness.py).
+
+Servo 1 = hip AA, servo 2 = hip FE, servo 3 = knee -- this is joint indices
+0-2 of the full 12-servo robot (fl_hip_aa, fl_hip_fe, fl_knee), i.e. leg_index=0
+in ik_solver.QBiKinematics. calib_offsets/motor_dirs below are copied from
+hardware_node.py's indices 0-2 verbatim -- they're the "previously verified"
+values for the assembled robot, NOT re-derived here, and test_leg_accuracy.py
+exists specifically to check whether they still hold for this physical module.
+"""
+
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qbi_hardware"))
+from FeetechQBi import FeetechQBi  # noqa: E402
+from ik_solver import QBiKinematics  # noqa: E402
+
+SERVO_IDS = [1, 2, 3]
+JOINT_NAMES = ["fl_hip_aa", "fl_hip_fe", "fl_knee"]
+LEG_INDEX = 0  # FL, per ik_solver.QBiKinematics.solve_leg_ik
+
+# Copied from hardware_node.py's calib_offsets/motor_dirs, indices 0-2.
+CALIB_OFFSETS = [0.5, -5.0, 9.0]
+MOTOR_DIRS = [-1, 1, 1]
+
+# Logical joint degrees (0 = each servo's own homed/calibrated zero) for a
+# standing pose: hip_aa neutral, hip_fe and knee bent to support the body.
+STANDING_POSE_DEGS = [0, 45, -90]
+
+STEPS_PER_DEGREE = 4096 / 360.0
+CENTER_STEPS = 2048
+
+_ik = QBiKinematics()
+
+
+def joint_deg_to_steps(joint_index, logical_deg):
+    """Logical joint degrees (0 = homed/calibrated zero) -> raw steps for one joint."""
+    corrected_deg = (logical_deg * MOTOR_DIRS[joint_index]) + CALIB_OFFSETS[joint_index]
+    return CENTER_STEPS + int(corrected_deg * STEPS_PER_DEGREE)
+
+
+def steps_to_deg(joint_index, steps):
+    """Raw steps -> logical joint degrees, inverse of joint_deg_to_steps."""
+    raw_deg = (steps - CENTER_STEPS) * (360.0 / 4096.0)
+    return (raw_deg - CALIB_OFFSETS[joint_index]) * MOTOR_DIRS[joint_index]
+
+
+def foot_to_steps(x, y, z):
+    """Foot position (mm, relative to hip) -> 3 raw step targets for servos 1-3."""
+    ik_degrees = _ik.solve_leg_ik(x, y, z, LEG_INDEX)
+    return [joint_deg_to_steps(i, deg) for i, deg in enumerate(ik_degrees)]
+
+
+def make_driver(port="/dev/ttyUSB0", baud=1_000_000):
+    return FeetechQBi(port=port, baud=baud, servo_ids=SERVO_IDS)
+
+
+def ping_all(driver):
+    """Returns {servo_id: model_number}, only for servos that responded."""
+    return {servo_id: model for servo_id in SERVO_IDS if (model := driver.ping(servo_id)) is not None}
+
+
+def read_all(driver):
+    """Returns {servo_id: ServoState}, only for servos that answered this poll."""
+    states = {}
+    for servo_id in SERVO_IDS:
+        state = driver.read_state(servo_id)
+        if state is not None:
+            states[servo_id] = state
+    return states
+
+
+def move_foot(driver, x, y, z, speed=1000, accel=None):
+    steps = foot_to_steps(x, y, z)
+    driver.sync_write_positions(SERVO_IDS, steps, speed=speed, accel=accel)
+    return steps
+
+
+def move_joints(driver, target_degs, speed=1000, accel=None):
+    """Direct joint-space move: target_degs is [hip_aa, hip_fe, knee] logical
+    degrees (0 = each joint's own homed/calibrated zero), bypassing IK
+    entirely -- unlike move_foot, this doesn't correspond to any particular
+    foot position; it's for exercising all 3 servos through an identical,
+    directly-comparable angular range regardless of what that means for the
+    foot in Cartesian space.
+    """
+    steps = [joint_deg_to_steps(i, deg) for i, deg in enumerate(target_degs)]
+    driver.sync_write_positions(SERVO_IDS, steps, speed=speed, accel=accel)
+    return steps
+
+
+def sweep_endpoints(joint_range):
+    """All 3 joints sweep +/-joint_range around the standing pose
+    (STANDING_POSE_DEGS), not around each servo's raw zero."""
+    start_degs = [center - joint_range for center in STANDING_POSE_DEGS]
+    end_degs = [center + joint_range for center in STANDING_POSE_DEGS]
+    return start_degs, end_degs
+
+
+def wait_all_arrived(driver, target_steps, tolerance_steps, timeout, poll_interval):
+    """Poll all 3 servos until each is within tolerance of its target (or timeout).
+
+    Returns a dict per servo_id: {"arrived": bool, "elapsed": float,
+    "final_position": int|None}, so callers can see per-joint arrival time --
+    useful for spotting one joint lagging behind the others.
+    """
+    deadline = time.monotonic() + timeout
+    start = time.monotonic()
+    result = {
+        servo_id: {"arrived": False, "elapsed": None, "final_position": None}
+        for servo_id in SERVO_IDS
+    }
+    while time.monotonic() < deadline and not all(r["arrived"] for r in result.values()):
+        for servo_id, target in zip(SERVO_IDS, target_steps):
+            if result[servo_id]["arrived"]:
+                continue
+            state = driver.read_state(servo_id)
+            if state is None:
+                continue
+            result[servo_id]["final_position"] = state.position
+            if abs(state.position - target) <= tolerance_steps:
+                result[servo_id]["arrived"] = True
+                result[servo_id]["elapsed"] = time.monotonic() - start
+        time.sleep(poll_interval)
+    return result
