@@ -33,8 +33,12 @@ class HardwareNode(Node):
         ]
         
         # OFFSETS & POLARITY (Your verified values)
-        self.calib_offsets = [0.5, -5.0, 9.0, 6.0, 11.0, 2.0, -5.0, 5.0, -3.0, 6.0, -6.0, -1.0]
-        self.motor_dirs = [-1, -1, 1, 1, 1, -1, 1, -1, 1, -1, 1, -1]
+        # UNCONFIRMED: indices 1-2 (fl_hip_fe, fl_knee) were set from an earlier,
+        # buggy find_calibration.py run and are suspected wrong -- see the
+        # warning comment on CALIB_OFFSETS/MOTOR_DIRS in
+        # src/qbi_hardware/test_manual/leg_common.py before trusting these.
+        self.calib_offsets = [0.5, -3.43, 3.25, 6.0, 11.0, 2.0, -5.0, 5.0, -3.0, 6.0, -6.0, -1.0]
+        self.motor_dirs = [-1, 1, 1, 1, 1, -1, 1, -1, 1, -1, 1, -1]
 
         # --- ROUND ROBIN STATE CACHE ---
         # We store the last known ServoState for all 12 motors

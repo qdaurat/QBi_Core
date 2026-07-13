@@ -29,9 +29,13 @@ INST_PING = 0x01
 ADDR_MODEL_NUMBER = 3
 ADDR_MIN_POSITION_LIMIT = 9
 ADDR_MAX_POSITION_LIMIT = 11
+ADDR_PHASE = 18  # EEPROM: can invert direction at the firmware level -- if this
+                 # ever changes on its own, that's a real polarity flip, unlike
+                 # our own MOTOR_DIRS constant which never changes by itself
 ADDR_POS_P_GAIN = 21
 ADDR_POS_D_GAIN = 22
 ADDR_POS_I_GAIN = 23
+ADDR_OPERATING_MODE = 33  # 0=position, 1=wheel/velocity, 2=PWM open-loop, 3=step -- Goal_Position is only obeyed in mode 0
 ADDR_TORQUE_ENABLE = 40
 ADDR_GOAL_ACCEL = 41
 ADDR_GOAL_POSITION = 42
@@ -52,9 +56,11 @@ REGISTERS = {
     ADDR_MODEL_NUMBER: ("model_number", 2, False),
     ADDR_MIN_POSITION_LIMIT: ("min_position_limit", 2, False),
     ADDR_MAX_POSITION_LIMIT: ("max_position_limit", 2, False),
+    ADDR_PHASE: ("phase", 1, False),
     ADDR_POS_P_GAIN: ("pos_p_gain", 1, False),
     ADDR_POS_D_GAIN: ("pos_d_gain", 1, False),
     ADDR_POS_I_GAIN: ("pos_i_gain", 1, False),
+    ADDR_OPERATING_MODE: ("operating_mode", 1, False),
     ADDR_TORQUE_ENABLE: ("torque_enable", 1, False),
     ADDR_GOAL_ACCEL: ("goal_accel", 1, False),
     ADDR_GOAL_POSITION: ("goal_position", 2, False),
@@ -362,6 +368,34 @@ def _cli_limits(driver, args):
           "hard-stops from the leg's linkage -- those have to be found empirically.")
 
 
+_OPERATING_MODES = {0: "position", 1: "wheel/velocity", 2: "PWM open-loop", 3: "step"}
+
+
+def _cli_mode(driver, args):
+    mode = driver.read_reg(args.id, ADDR_OPERATING_MODE)
+    if mode is None:
+        print(f"Could not read operating mode from servo {args.id}. Check cables.")
+        return
+    name = _OPERATING_MODES.get(mode, "unknown")
+    print(f"Servo {args.id} operating mode: {mode} ({name})")
+    if mode != 0:
+        print("Goal_Position writes are only obeyed in mode 0 (position) -- this servo will "
+              "ignore position commands entirely until its mode is set back to 0.")
+
+
+def _cli_phase(driver, args):
+    phase = driver.read_reg(args.id, ADDR_PHASE)
+    if phase is None:
+        print(f"Could not read Phase from servo {args.id}. Check cables.")
+        return
+    print(f"Servo {args.id} Phase register (addr 18): {phase}")
+    print("This is a firmware-level direction/behavior setting, distinct from any "
+          "calib_offset/motor_dir in software. If this value ever differs between "
+          "power cycles, that's a genuine hardware polarity change -- lock the EEPROM "
+          "(the 'lock' subcommand) once confirmed correct to prevent it from being "
+          "rewritten.")
+
+
 def _cli_scan(driver, args):
     found = driver.scan()
     if not found:
@@ -419,6 +453,12 @@ def main():
     limits_parser = sub.add_parser("limits", help="Read firmware soft position limits for one servo")
     limits_parser.add_argument("id", type=int)
 
+    mode_parser = sub.add_parser("mode", help="Read operating mode (position/wheel/PWM/step) for one servo")
+    mode_parser.add_argument("id", type=int)
+
+    phase_parser = sub.add_parser("phase", help="Read the firmware Phase (direction) register for one servo")
+    phase_parser.add_argument("id", type=int)
+
     args = parser.parse_args()
 
     driver = FeetechQBi(port=args.port, baud=args.baud)
@@ -441,6 +481,10 @@ def main():
             _cli_state(driver, args)
         elif args.command == "limits":
             _cli_limits(driver, args)
+        elif args.command == "mode":
+            _cli_mode(driver, args)
+        elif args.command == "phase":
+            _cli_phase(driver, args)
     finally:
         driver.close()
 

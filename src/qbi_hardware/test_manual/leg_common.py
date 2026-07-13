@@ -20,9 +20,17 @@ SERVO_IDS = [1, 2, 3]
 JOINT_NAMES = ["fl_hip_aa", "fl_hip_fe", "fl_knee"]
 LEG_INDEX = 0  # FL, per ik_solver.QBiKinematics.solve_leg_ik
 
-# Copied from hardware_node.py's calib_offsets/motor_dirs, indices 0-2.
-CALIB_OFFSETS = [0.5, -5.0, 9.0]
-MOTOR_DIRS = [-1, 1, 1]
+# UNCONFIRMED -- hip_fe/knee below were derived from an earlier, buggy version
+# of find_calibration.py that anchored "logical degrees" to a hand-asserted
+# convention (STANDING_POSE_DEGS) instead of ik_solver.py's actual theta
+# output. Those two conventions turned out to differ by ~85deg (confirmed:
+# IK gives hip_fe=-42.6deg for a real standing pose, not the hand-guessed
+# +45deg), which is almost certainly what sent servo 2 into its hard stop.
+# find_calibration.py now anchors both calibration poses to real IK output --
+# re-run it and replace these three values with fresh, trustworthy ones
+# before relying on this leg again.
+CALIB_OFFSETS = [0.5, -3.43, 3.25]
+MOTOR_DIRS = [1, -1, 1]
 
 # Logical joint degrees (0 = each servo's own homed/calibrated zero) for a
 # standing pose: hip_aa neutral, hip_fe and knee bent to support the body.
@@ -46,9 +54,15 @@ def steps_to_deg(joint_index, steps):
     return (raw_deg - CALIB_OFFSETS[joint_index]) * MOTOR_DIRS[joint_index]
 
 
+def foot_to_logical_degrees(x, y, z):
+    """Foot position (mm, relative to hip) -> IK's raw [hip_aa, hip_fe, knee]
+    degrees -- the same convention foot_to_steps feeds through calibration."""
+    return _ik.solve_leg_ik(x, y, z, LEG_INDEX)
+
+
 def foot_to_steps(x, y, z):
     """Foot position (mm, relative to hip) -> 3 raw step targets for servos 1-3."""
-    ik_degrees = _ik.solve_leg_ik(x, y, z, LEG_INDEX)
+    ik_degrees = foot_to_logical_degrees(x, y, z)
     return [joint_deg_to_steps(i, deg) for i, deg in enumerate(ik_degrees)]
 
 
