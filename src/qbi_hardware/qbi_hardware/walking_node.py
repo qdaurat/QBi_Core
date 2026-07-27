@@ -116,10 +116,13 @@ class WalkingNode(Node):
         x_rl, z_rl = self.get_leg_position(t, 0.5, stride_left, dynamic_step)
         
         # --- SOLVE IK ---
-        fl = self.ik.solve_leg_ik(-x_fl, self.y_width, z_fl, 0)
-        rr = self.ik.solve_leg_ik(-x_rr, -self.y_width, z_rr, 3)
-        fr = self.ik.solve_leg_ik(-x_fr, -self.y_width, z_fr, 1)
-        rl = self.ik.solve_leg_ik(-x_rl, self.y_width, z_rl, 2)
+        # Local x is +forward, matching ik_solver's frame convention directly
+        # (the negation that used to live here is gone -- the IK's x sign was
+        # flipped to +x=forward so no caller has to translate anymore).
+        fl = self.ik.solve_leg_ik(x_fl, self.y_width, z_fl, 0)
+        rr = self.ik.solve_leg_ik(x_rr, -self.y_width, z_rr, 3)
+        fr = self.ik.solve_leg_ik(x_fr, -self.y_width, z_fr, 1)
+        rl = self.ik.solve_leg_ik(x_rl, self.y_width, z_rl, 2)
 
         all_angles = fl + fr + rl + rr
         msg = Float64MultiArray()

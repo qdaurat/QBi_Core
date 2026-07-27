@@ -67,13 +67,14 @@ ZERO_FOOT_POSITION = (0, -42, -186)
 #     the new mounting really is flipped, that will show up as a positive
 #     motor_dir once solved from real data -- not as a change to this
 #     target.
-#   - hip_fe: confirmed this session -- hardstop is 90deg CCW from the
-#     standing-straight zero pose, and that CCW rotation is the leg swinging
-#     BACKWARD (trailing behind the body), not forward. ik_solver's theta2
-#     is structurally POSITIVE for a foot moved backward (x<0) from the
-#     verified zero pose (confirmed: solve_leg_ik(-40,-42,-186,0) ->
-#     theta2=+12.1, vs solve_leg_ik(+40,-42,-186,0) -> theta2=-12.1) --
-#     so the 90deg backward-swing hardstop -> target +90.0.
+#   - hip_fe: confirmed on hardware -- hardstop is 90deg from the
+#     standing-straight zero pose with the leg swinging BACKWARD (trailing
+#     behind the body), not forward. ik_solver.py's convention (now
+#     documented in its class docstring, +x = forward): a FORWARD foot ->
+#     theta2 POSITIVE, a BACKWARD foot -> theta2 NEGATIVE (confirmed:
+#     solve_leg_ik(+40,-42,-186,0) -> theta2=+12.1, solve_leg_ik(-40,...)
+#     -> -12.1; enforced by dev_test_scripts/test_ik_math.py). So the 90deg
+#     BACKWARD-swing hardstop -> target -90.0.
 HARDSTOP_LOGICAL_DEG = {
     "hip_aa": -30.0,
     "hip_fe": -90.0,

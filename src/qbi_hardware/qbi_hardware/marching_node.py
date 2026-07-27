@@ -64,12 +64,13 @@ class MarchingNode(Node):
         x2, z2 = self.get_leg_position(t, 0.5) # Pair 2 (FR, RL)
         
         # --- SOLVE IK ---
-        # Notice we are now passing x1 and x2 instead of 0
-        fl = self.ik.solve_leg_ik(-x1, self.y_width, z1, 0)
-        rr = self.ik.solve_leg_ik(-x1, -self.y_width, z1, 3)
-        
-        fr = self.ik.solve_leg_ik(-x2, -self.y_width, z2, 1)
-        rl = self.ik.solve_leg_ik(-x2, self.y_width, z2, 2)
+        # Local x is +forward, matching ik_solver's frame convention directly
+        # (no negation needed since the IK's x sign was flipped to +x=forward).
+        fl = self.ik.solve_leg_ik(x1, self.y_width, z1, 0)
+        rr = self.ik.solve_leg_ik(x1, -self.y_width, z1, 3)
+
+        fr = self.ik.solve_leg_ik(x2, -self.y_width, z2, 1)
+        rl = self.ik.solve_leg_ik(x2, self.y_width, z2, 2)
 
         # --- PUBLISH ---
         all_angles = fl + fr + rl + rr

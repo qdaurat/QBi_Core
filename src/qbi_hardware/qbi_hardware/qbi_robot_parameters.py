@@ -50,23 +50,30 @@ JOINT_TYPES = ["hip_aa", "hip_fe", "knee"]
 # for a trustworthy answer before relying on these for real gait control.
 # Indices 3-11 (FR/RL/RR legs) are inherited from the original repo and
 # have NEVER been validated against real hardware on this specific robot.
-CALIB_OFFSETS = [-0.06, 42.1, -87.19, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+CALIB_OFFSETS = [-0.06, 42.19, -87.28, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 MOTOR_DIRS = [1, 1, -1, 1, 1, -1, 1, -1, 1, -1, 1, -1]
 
 # Safe logical-degree range PER JOINT TYPE, not per-servo -- calibration
 # already normalizes every servo of a given type to the same logical
 # convention (ik_solver.py's own theta output), so one range per type
-# applies across all 4 legs. These are UNMEASURED PLACEHOLDERS, wide enough
-# to not clip any of the bench-test ranges already exercised this session
-# (joint-space +/-20deg sweep around standing [0,45,-90], and the accuracy
-# square test's real IK output). QBi_homing_procedure.py's hardstop
-# discovery is meant to replace one side of each range with a real,
-# measured value (with a safety margin) -- the other side stays a
-# judgment-call placeholder until a second hardstop is identified.
+# applies across all 4 legs.
+#
+# These are in IK-LOGICAL degrees (ik_solver.py's convention), NOT physical
+# "0..180 fold" degrees:
+#   - hip_fe: 0 = leg fully straight; backward swing NEGATIVE (mechanical
+#     hardstop measured at -90, bound set 5deg inside it). Upper bound 0 is
+#     a judgment call -- real IK output for standing/walking stays negative
+#     at bench heights, so forward-of-vertical isn't needed yet.
+#   - knee: 0 = fully straight; folding is ALWAYS NEGATIVE in ik_solver's
+#     theta3 (structurally <= 0), reaching -180 at the full forward-fold
+#     hardstop (bound set 5deg inside it).
+#   - hip_aa: hardstop measured at -30 on the wide-stance side; NOTE this
+#     bound sits exactly AT the hardstop (no margin yet) -- consider -25
+#     after re-verifying on hardware.
 SAFE_RANGE_DEG_BY_JOINT_TYPE = {
     "hip_aa": (-30.0, 30.0),
-    "hip_fe": (-90.0, 0.0),
-    "knee": (-180.0, 0.0),
+    "hip_fe": (-85.0, 0.0),
+    "knee": (-175.0, 0.0),
 }
 
 

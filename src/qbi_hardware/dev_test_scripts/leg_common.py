@@ -25,19 +25,34 @@ LEG_INDEX = 0  # FL, per ik_solver.QBiKinematics.solve_leg_ik
 CALIB_OFFSETS = params.CALIB_OFFSETS[0:3]
 MOTOR_DIRS = params.MOTOR_DIRS[0:3]
 
-# Logical joint degrees (0 = each servo's own homed/calibrated zero) for a
-# standing pose: hip_aa neutral, hip_fe and knee bent to support the body.
-STANDING_POSE_DEGS = [0, 45, -90]
-
 STEPS_PER_DEGREE = 4096 / 360.0
 CENTER_STEPS = 2048
 
 _ik = QBiKinematics()
 
+# Foot position (mm, relative to hip) defining the bench "standing" crouch.
+STANDING_FOOT_XYZ = (0, -42, -150)
+
+# Logical joint degrees for the standing pose, DERIVED from the IK at import
+# time rather than hand-typed. A hand-typed [0, 45, -90] lived here before,
+# and its hip_fe sign disagreed with the IK's own convention (the true value
+# is about [0, -42.6, -73.3]) -- which made every joint-space sweep drive
+# hip_fe forward into the hardstop after a *correct* calibration, and kept
+# tricking us into flipping motor_dir to compensate. Deriving it here makes
+# that entire class of mismatch impossible.
+STANDING_POSE_DEGS = _ik.solve_leg_ik(*STANDING_FOOT_XYZ, LEG_INDEX)
+
 
 def joint_deg_to_steps(joint_index, logical_deg):
-    """Logical joint degrees (0 = homed/calibrated zero) -> raw steps for one joint."""
-    corrected_deg = (logical_deg * MOTOR_DIRS[joint_index]) + CALIB_OFFSETS[joint_index]
+    """Logical joint degrees (0 = homed/calibrated zero) -> raw steps for one
+    joint, clamped to the joint type's safe range first -- the same backstop
+    hardware_node applies, so bench tests can't command into a hardstop."""
+    lo, hi = params.safe_range_deg(joint_index)
+    clamped_deg = max(lo, min(hi, logical_deg))
+    if clamped_deg != logical_deg:
+        print(f"  WARNING: {JOINT_NAMES[joint_index]} commanded {logical_deg:+.1f}deg, "
+              f"clamped to {clamped_deg:+.1f}deg (safe range {lo}..{hi})")
+    corrected_deg = (clamped_deg * MOTOR_DIRS[joint_index]) + CALIB_OFFSETS[joint_index]
     return CENTER_STEPS + int(corrected_deg * STEPS_PER_DEGREE)
 
 
