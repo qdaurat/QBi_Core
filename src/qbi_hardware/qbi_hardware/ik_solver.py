@@ -1,11 +1,22 @@
 import math
 
-# --- ROBOT DIMENSIONS (mm) ---
-L = 170.0  # Body Length
-W = 85.0   # Body Width
-L1 = 42.0  # Hip Link (Side offset)
-L2 = 80.0  # Thigh Length
-L3 = 106.0 # Shin Length
+# ik_solver.py is imported two different ways across this codebase: as a
+# proper package submodule by the ROS2 gait nodes (`from .ik_solver import
+# ...`), and as a bare, sys.path-hacked top-level module by the dev/factory
+# scripts (`from ik_solver import ...`). Relative and bare imports aren't
+# both valid in the same module at once, so try relative first and fall
+# back to bare -- this keeps every existing call site working unchanged.
+try:
+    from .qbi_robot_parameters import BODY_LENGTH_MM, BODY_WIDTH_MM, HIP_LINK_MM, THIGH_MM, SHIN_MM
+except ImportError:
+    from qbi_robot_parameters import BODY_LENGTH_MM, BODY_WIDTH_MM, HIP_LINK_MM, THIGH_MM, SHIN_MM
+
+# --- ROBOT DIMENSIONS (mm) -- see qbi_robot_parameters.py, the source of truth ---
+L = BODY_LENGTH_MM   # Body Length -- not currently used below, kept for future whole-body work
+W = BODY_WIDTH_MM    # Body Width -- not currently used below, kept for future whole-body work
+L1 = HIP_LINK_MM     # Hip Link (Side offset)
+L2 = THIGH_MM        # Thigh Length
+L3 = SHIN_MM         # Shin Length
 
 class QBiKinematics:
     def __init__(self):

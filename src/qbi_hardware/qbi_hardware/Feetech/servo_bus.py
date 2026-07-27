@@ -1,0 +1,233 @@
+"""FeetechQBi: the QBi-facing driver for a bus of STS3215 servos.
+
+Combines what Hello Robot splits into a per-servo wrapper + a bus/chain
+manager -- QBi's 12 servos are homogeneous and always used together, so
+there's one class here instead of two layers. It owns a PortHandler +
+ProtocolPacketHandler pair and exposes register access *by name*
+("Present_Position", "Goal_Velocity", ...) looked up directly in table.py,
+so every register this code touches is grep-able straight back to the
+datasheet-derived source of truth instead of a locally hand-picked
+ADDR_* constant.
+
+Knows about servo IDs and registers only -- no concept of legs, joints,
+degrees, or calibration. That mapping lives in hardware_node.py, which is
+the one QBi-specific consumer of this driver.
+"""
+
+from dataclasses import dataclass
+
+from . import table
+from .port_handler import PortHandler
+from .protocol_packet_handler import (
+    BROADCAST_ID,
+    ProtocolPacketHandler,
+    sign_magnitude_decode,
+    sign_magnitude_encode,
+)
+
+CONTROL_TABLE = table.STS_SMS_SERIES_CONTROL_TABLE
+ENCODINGS_TABLE = table.STS_SMS_SERIES_ENCODINGS_TABLE
+
+# read_state()'s block read, addr 56 (Present_Position) through addr 70
+# (Present_Current) in one bus transaction -- addr 64/67/68 aren't named
+# registers in table.py and get read incidentally as part of the span, then
+# ignored.
+STATE_FIELDS = [
+    "Present_Position",
+    "Present_Velocity",
+    "Present_Load",
+    "Present_Voltage",
+    "Present_Temperature",
+    "Present_Current",
+]
+
+
+@dataclass
+class ServoState:
+    position: int
+    velocity: int
+    load: int
+    voltage: float
+    temperature: int
+    current: int = 0
+
+
+class FeetechQBi:
+    """Driver for a bus of FeeTech STS3215 servos."""
+
+    def __init__(self, port="/dev/ttyUSB0", baud=1_000_000, servo_ids=range(1, 13), timeout=0.05):
+        self.servo_ids = list(servo_ids)
+        self._port_handler = PortHandler(port=port, baud=baud, timeout=timeout)
+        self._protocol = ProtocolPacketHandler(self._port_handler)
+
+    def __enter__(self):
+        self.open()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+    def open(self):
+        self._port_handler.open()
+
+    def close(self):
+        self._port_handler.close()
+
+    def is_open(self):
+        ser = self._port_handler.ser
+        return ser is not None and ser.is_open
+
+    # ------------------------------------------------------------------
+    # Register access by name, driven entirely by table.py
+    # ------------------------------------------------------------------
+
+    def read_reg(self, servo_id, name):
+        address, size = CONTROL_TABLE[name]
+        raw = self._protocol.read(servo_id, address, size)
+        if raw is None:
+            return None
+        value = raw[0] if size == 1 else self._protocol.unpack_u16(raw)
+        bitlen = ENCODINGS_TABLE.get(name)
+        if bitlen is not None:
+            value = sign_magnitude_decode(value, bitlen)
+        return value
+
+    def write_reg(self, servo_id, name, value):
+        """Write a register. Servos aren't configured to ack WRITE instructions
+        on this bus, so there's nothing to verify -- this fires the packet once."""
+        address, size = CONTROL_TABLE[name]
+        bitlen = ENCODINGS_TABLE.get(name)
+        if bitlen is not None:
+            value = sign_magnitude_encode(value, bitlen)
+        data = [int(value) & 0xFF] if size == 1 else self._protocol.pack_u16(int(value))
+        self._protocol.write(servo_id, address, data)
+
+    # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
+
+    def ping(self, servo_id):
+        """Returns the servo's model number on success, None if it didn't respond."""
+        if not self._protocol.ping(servo_id):
+            return None
+        model_number = self.read_reg(servo_id, "Model_Number")
+        return model_number if model_number is not None else 0
+
+    def scan(self, id_range=range(0, 20)):
+        return [servo_id for servo_id in id_range if self.ping(servo_id) is not None]
+
+    def get_position_limits(self, servo_id):
+        """Firmware soft limits (EEPROM), raw steps. None if the servo didn't answer."""
+        lo = self.read_reg(servo_id, "Min_Position_Limit")
+        hi = self.read_reg(servo_id, "Max_Position_Limit")
+        return lo, hi
+
+    def get_hardware_error(self, servo_id):
+        return self.read_reg(servo_id, "Status")
+
+    def is_moving(self, servo_id):
+        return self.read_reg(servo_id, "Moving") == 1
+
+    # ------------------------------------------------------------------
+    # Motion
+    # ------------------------------------------------------------------
+
+    def sync_write_positions(self, servo_ids, steps, speed=1000, accel=None):
+        """Move multiple servos simultaneously. steps/speed are raw register units.
+
+        Writes Goal_Position, Goal_Time (forced to 0 -- it's a time-based-
+        trajectory field that's irrelevant in the velocity-based control this
+        uses, and must be zeroed or it competes with Goal_Velocity), and
+        Goal_Velocity (the actual speed control) as one contiguous block.
+        Acceleration, when given, is folded into the same packet rather than
+        sent as a separate write first -- two back-to-back instructions with
+        no gap made the servo silently drop the second one.
+        """
+        accel_addr, _ = CONTROL_TABLE["Acceleration"]
+        pos_addr, _ = CONTROL_TABLE["Goal_Position"]
+        start_addr = accel_addr if accel is not None else pos_addr
+
+        per_servo_data = []
+        for pos in steps:
+            pos = max(0, min(4095, int(pos)))
+            vel = int(speed)
+            entry = []
+            if accel is not None:
+                entry.append(int(accel) & 0xFF)
+            entry.extend(self._protocol.pack_u16(pos))
+            entry.extend([0, 0])  # Goal_Time, forced to 0
+            entry.extend(self._protocol.pack_u16(vel))
+            per_servo_data.append(entry)
+        self._protocol.sync_write(servo_ids, start_addr, per_servo_data)
+
+    def sync_write_torque(self, servo_id, enabled):
+        self.write_reg(servo_id, "Torque_Enable", 1 if enabled else 0)
+
+    def read_state(self, servo_id):
+        start_addr, _ = CONTROL_TABLE[STATE_FIELDS[0]]
+        last_addr, last_size = CONTROL_TABLE[STATE_FIELDS[-1]]
+        block_len = (last_addr + last_size) - start_addr
+
+        raw = self._protocol.read(servo_id, start_addr, block_len)
+        if raw is None:
+            return None
+
+        values = {}
+        for name in STATE_FIELDS:
+            address, size = CONTROL_TABLE[name]
+            offset = address - start_addr
+            field_bytes = raw[offset : offset + size]
+            value = field_bytes[0] if size == 1 else self._protocol.unpack_u16(field_bytes)
+            bitlen = ENCODINGS_TABLE.get(name)
+            if bitlen is not None:
+                value = sign_magnitude_decode(value, bitlen)
+            values[name] = value
+
+        return ServoState(
+            position=values["Present_Position"],
+            velocity=values["Present_Velocity"],
+            load=values["Present_Load"],
+            voltage=values["Present_Voltage"] / 10.0,
+            temperature=values["Present_Temperature"],
+            current=values["Present_Current"],
+        )
+
+    # ------------------------------------------------------------------
+    # PID / EEPROM lock
+    # ------------------------------------------------------------------
+
+    def get_pid_gains(self, servo_id):
+        p = self.read_reg(servo_id, "P_Coefficient")
+        d = self.read_reg(servo_id, "D_Coefficient")
+        i = self.read_reg(servo_id, "I_Coefficient")
+        return p, d, i
+
+    def set_pid_gains(self, servo_id, p=None, d=None, i=None):
+        if p is not None:
+            self.write_reg(servo_id, "P_Coefficient", p)
+        if d is not None:
+            self.write_reg(servo_id, "D_Coefficient", d)
+        if i is not None:
+            self.write_reg(servo_id, "I_Coefficient", i)
+
+    def set_eeprom_lock(self, servo_id, locked):
+        self.write_reg(servo_id, "Lock", 1 if locked else 0)
+
+
+# bit -> description, for the Status register (addr 65, aka Hardware_Error_Status)
+HARDWARE_ERROR_FLAGS = {
+    0x01: "overvoltage",
+    0x02: "sensor",
+    0x04: "overtemperature",
+    0x08: "overcurrent",
+    0x20: "overload",
+}
+
+
+def describe_hardware_error(status_byte):
+    if not status_byte:
+        return []
+    return [desc for bit, desc in HARDWARE_ERROR_FLAGS.items() if status_byte & bit]
+
+
+__all__ = ["FeetechQBi", "ServoState", "BROADCAST_ID", "describe_hardware_error"]

@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qbi_hardware"))
-from FeetechQBi import FeetechQBi  # noqa: E402
+from Feetech import FeetechQBi  # noqa: E402
 
 
 def sample_ramp(driver, servo_id, target_steps, commanded_speed, sample_time, poll_interval):

@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qbi_hardware"))
-from FeetechQBi import FeetechQBi  # noqa: E402
+from Feetech import FeetechQBi  # noqa: E402
 
 STEPS_PER_DEGREE = 4096 / 360.0
 

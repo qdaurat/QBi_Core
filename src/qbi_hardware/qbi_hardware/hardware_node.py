@@ -3,42 +3,33 @@ from rclpy.node import Node
 from std_msgs.msg import Float64MultiArray
 from sensor_msgs.msg import JointState
 
-from .FeetechQBi import BROADCAST_ID, FeetechQBi, ServoState
+from .Feetech import BROADCAST_ID, FeetechQBi, ServoState
+from . import qbi_robot_parameters as params
 
 # --- to zero out just in case
 # ros2 topic pub --once /qbi/joint_commands std_msgs/msg/Float64MultiArray "{data: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}"
-
-# --- CONFIGURATION ---
-SERIAL_PORT = '/dev/ttyUSB0'
-BAUD_RATE = 1000000
 
 class HardwareNode(Node):
     def __init__(self):
         super().__init__('qbi_hardware')
 
         try:
-            self.driver = FeetechQBi(port=SERIAL_PORT, baud=BAUD_RATE)
+            self.driver = FeetechQBi(port=params.SERIAL_PORT, baud=params.BAUD_RATE)
             self.driver.open()
             self.get_logger().info("Servo Driver Initialized (Round-Robin Mode)")
         except Exception as e:
             self.get_logger().error(f"Failed to open serial port: {e}")
             return
 
-        self.servo_ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-        self.joint_names = [
-            'fl_hip_aa', 'fl_hip_fe', 'fl_knee', 
-            'fr_hip_aa', 'fr_hip_fe', 'fr_knee',
-            'rl_hip_aa', 'rl_hip_fe', 'rl_knee', 
-            'rr_hip_aa', 'rr_hip_fe', 'rr_knee'
-        ]
-        
-        # OFFSETS & POLARITY (Your verified values)
-        # UNCONFIRMED: indices 1-2 (fl_hip_fe, fl_knee) were set from an earlier,
-        # buggy find_calibration.py run and are suspected wrong -- see the
-        # warning comment on CALIB_OFFSETS/MOTOR_DIRS in
-        # src/qbi_hardware/test_manual/leg_common.py before trusting these.
-        self.calib_offsets = [0.5, -3.43, 3.25, 6.0, 11.0, 2.0, -5.0, 5.0, -3.0, 6.0, -6.0, -1.0]
-        self.motor_dirs = [-1, 1, 1, 1, 1, -1, 1, -1, 1, -1, 1, -1]
+        self.servo_ids = params.SERVO_IDS
+        self.joint_names = params.JOINT_NAMES
+
+        # OFFSETS & POLARITY -- see qbi_robot_parameters.py for confidence
+        # notes per leg. That file is the single source of truth; don't
+        # hand-edit these here, it's what caused hardware_node.py and
+        # test_manual/leg_common.py to silently drift out of sync before.
+        self.calib_offsets = params.CALIB_OFFSETS
+        self.motor_dirs = params.MOTOR_DIRS
 
         # --- ROUND ROBIN STATE CACHE ---
         # We store the last known ServoState for all 12 motors
@@ -59,10 +50,19 @@ class HardwareNode(Node):
 
         targets_steps = []
         for i, deg in enumerate(targets_deg):
-            corrected_deg = (deg * self.motor_dirs[i]) + self.calib_offsets[i]
+            # Clamp to the joint type's safe range (qbi_robot_parameters.py)
+            # before calibration -- a software backstop against ever
+            # commanding a joint into its mechanical hardstop again.
+            lo, hi = params.safe_range_deg(i)
+            clamped_deg = max(lo, min(hi, deg))
+            if clamped_deg != deg:
+                self.get_logger().warn(
+                    f"{self.joint_names[i]}: commanded {deg:.1f}deg clamped to "
+                    f"{clamped_deg:.1f}deg (safe range {lo}..{hi})")
+            corrected_deg = (clamped_deg * self.motor_dirs[i]) + self.calib_offsets[i]
             steps = 2048 + int(corrected_deg * (4096 / 360.0))
             targets_steps.append(steps)
-            
+
         self.driver.sync_write_positions(self.servo_ids, targets_steps)
 
     def timer_callback(self):
@@ -110,7 +110,7 @@ class HardwareNode(Node):
     def destroy_node(self):
         self.get_logger().info("Shutting down! Forcing servos to relax...")
         try:
-            if hasattr(self, 'driver') and self.driver.ser is not None and self.driver.ser.is_open:
+            if hasattr(self, 'driver') and self.driver.is_open():
                 self.driver.sync_write_torque(BROADCAST_ID, False)
                 self.driver.close()  # flushes before closing
         except Exception as e:

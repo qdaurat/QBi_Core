@@ -2,10 +2,11 @@
 
 Servo 1 = hip AA, servo 2 = hip FE, servo 3 = knee -- this is joint indices
 0-2 of the full 12-servo robot (fl_hip_aa, fl_hip_fe, fl_knee), i.e. leg_index=0
-in ik_solver.QBiKinematics. calib_offsets/motor_dirs below are copied from
-hardware_node.py's indices 0-2 verbatim -- they're the "previously verified"
-values for the assembled robot, NOT re-derived here, and test_leg_accuracy.py
-exists specifically to check whether they still hold for this physical module.
+in ik_solver.QBiKinematics. CALIB_OFFSETS/MOTOR_DIRS come from
+qbi_robot_parameters.py (indices 0-2) -- that file is the single source of
+truth shared with hardware_node.py, so this harness and the real robot can't
+silently drift out of sync the way they did before. See that file's header
+comment for how much to trust the current FL-leg values.
 """
 
 import sys
@@ -13,24 +14,16 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qbi_hardware"))
-from FeetechQBi import FeetechQBi  # noqa: E402
+from Feetech import FeetechQBi  # noqa: E402
 from ik_solver import QBiKinematics  # noqa: E402
+import qbi_robot_parameters as params  # noqa: E402
 
-SERVO_IDS = [1, 2, 3]
-JOINT_NAMES = ["fl_hip_aa", "fl_hip_fe", "fl_knee"]
+SERVO_IDS = params.SERVO_IDS[0:3]
+JOINT_NAMES = params.JOINT_NAMES[0:3]
 LEG_INDEX = 0  # FL, per ik_solver.QBiKinematics.solve_leg_ik
 
-# UNCONFIRMED -- hip_fe/knee below were derived from an earlier, buggy version
-# of find_calibration.py that anchored "logical degrees" to a hand-asserted
-# convention (STANDING_POSE_DEGS) instead of ik_solver.py's actual theta
-# output. Those two conventions turned out to differ by ~85deg (confirmed:
-# IK gives hip_fe=-42.6deg for a real standing pose, not the hand-guessed
-# +45deg), which is almost certainly what sent servo 2 into its hard stop.
-# find_calibration.py now anchors both calibration poses to real IK output --
-# re-run it and replace these three values with fresh, trustworthy ones
-# before relying on this leg again.
-CALIB_OFFSETS = [0.5, -3.43, 3.25]
-MOTOR_DIRS = [1, -1, 1]
+CALIB_OFFSETS = params.CALIB_OFFSETS[0:3]
+MOTOR_DIRS = params.MOTOR_DIRS[0:3]
 
 # Logical joint degrees (0 = each servo's own homed/calibrated zero) for a
 # standing pose: hip_aa neutral, hip_fe and knee bent to support the body.

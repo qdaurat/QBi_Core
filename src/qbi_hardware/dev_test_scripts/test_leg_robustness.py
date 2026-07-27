@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qbi_hardware"))
-from FeetechQBi import describe_hardware_error  # noqa: E402
+from Feetech import describe_hardware_error  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import leg_common as lc  # noqa: E402

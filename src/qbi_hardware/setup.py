@@ -32,7 +32,7 @@ setup(
             'wide_stance = qbi_hardware.wide_stance:main',
             'marching_node = qbi_hardware.marching_node:main',
             'walking_node = qbi_hardware.walking_node:main',
-            'feetech_cli = qbi_hardware.FeetechQBi:main',
+            'feetech_cli = qbi_hardware.Feetech.cli:main',
         ],
     },
 )

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qbi_hardware"))
-from FeetechQBi import FeetechQBi  # noqa: E402
+from Feetech import FeetechQBi  # noqa: E402
 
 
 def sweep(driver, servo_id, low, high, speed, hold_seconds, cycles):
@@ -29,11 +29,11 @@ def main():
     parser = argparse.ArgumentParser(description="Sweep one servo between its position limits")
     parser.add_argument("--port", default="/dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=1_000_000)
-    parser.add_argument("--id", type=int, default=5, help="Servo ID to move")
+    parser.add_argument("--id", type=int, default=1, help="Servo ID to move")
     parser.add_argument("--min", type=int, default=0, dest="low", help="Low extreme, in raw steps (0-4095)")
     parser.add_argument("--max", type=int, default=4095, dest="high", help="High extreme, in raw steps (0-4095)")
-    parser.add_argument("--speed", type=int, default=800, help="Raw speed register value")
-    parser.add_argument("--hold", type=float, default=2.0, help="Seconds to wait at each extreme")
+    parser.add_argument("--speed", type=int, default=0, help="Raw speed register value")
+    parser.add_argument("--hold", type=float, default=7.0, help="Seconds to wait at each extreme")
     parser.add_argument("--cycles", type=int, default=3, help="Number of low<->high round trips")
     args = parser.parse_args()
 
