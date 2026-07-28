@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Dev/bench version of the homing procedure, scoped to ONLY the FL leg
-(servos 1-3) -- for iterating on and validating calibration against the one
+(servos 11-13) -- for iterating on and validating calibration against the one
 physical bench leg, before rolling changes into
 qbi_factory_setup/QBi_homing_procedure.py.
 
@@ -11,13 +11,14 @@ Methodology (2 poses per joint, hardstop + verified zero):
      ik_solver.py's own established, verified sign convention for that
      joint -- never an independently hand-guessed number. See
      HARDSTOP_LOGICAL_DEG's comments for the reasoning per joint.
-  2. "Leg fully straight" -- foot at (0, -42, -186) -- torque off, you
-     extend the leg fully by eye, press Enter to record. Verified this
-     session: ik_solver.solve_leg_ik(0, -42, -186, 0) computes EXACTLY
-     [0, 0, 0] for all three joints, and this is a structural property of
-     the law-of-cosines math (true for any L1/L2/L3, not dependent on this
-     leg's possibly-outdated dimensions) -- so it's safe to identify this
-     pose by eye, with no IK call needed at runtime.
+  2. "Leg fully straight" -- foot at (0, -HIP_LINK_MM, -(THIGH_MM+SHIN_MM))
+     -- torque off, you extend the leg fully by eye, press Enter to record.
+     ik_solver.solve_leg_ik at that exact position computes EXACTLY [0, 0, 0]
+     for all three joints, and this is a structural property of the
+     law-of-cosines math (true for ANY L1/L2/L3, including after a leg
+     redesign changes them -- see ZERO_FOOT_POSITION below, computed from
+     qbi_robot_parameters.py rather than hand-typed) -- so it's safe to
+     identify this pose by eye, with no IK call needed at runtime.
 
 This intentionally does NOT reuse QBi_homing_procedure.py's calibrate_joint
 (that one still uses the old 2-3 IK-anchored-pose method) -- only
@@ -43,9 +44,13 @@ SERVO_IDS = params.SERVO_IDS[0:3]
 JOINT_NAMES = params.JOINT_NAMES[0:3]
 JOINT_TYPES = params.JOINT_TYPES  # ["hip_aa", "hip_fe", "knee"]
 
-# Foot position verified (this session) to give exactly [0,0,0] for all 3
-# joints, for ANY L1/L2/L3 -- see module docstring.
-ZERO_FOOT_POSITION = (0, -42, -186)
+# Foot position that gives exactly [0,0,0] for all 3 joints, for ANY
+# L1/L2/L3 (see module docstring) -- computed from qbi_robot_parameters.py's
+# geometry rather than hardcoded, so a leg redesign (L2/L3 changing) can't
+# leave this silently wrong the way a hardcoded (0, -42, -186) already did
+# once (that value was exact for the OLD 80/106 thigh/shin, not the current
+# 90/105 -- full extension is now -195, not -186).
+ZERO_FOOT_POSITION = (0, -params.HIP_LINK_MM, -(params.THIGH_MM + params.SHIN_MM))
 
 # Hardstop's intended logical value (ik_solver.py's own convention) per
 # joint type: magnitude from the leg's mechanical design, sign from
@@ -69,11 +74,13 @@ ZERO_FOOT_POSITION = (0, -42, -186)
 #     target.
 #   - hip_fe: confirmed on hardware -- hardstop is 90deg from the
 #     standing-straight zero pose with the leg swinging BACKWARD (trailing
-#     behind the body), not forward. ik_solver.py's convention (now
-#     documented in its class docstring, +x = forward): a FORWARD foot ->
-#     theta2 POSITIVE, a BACKWARD foot -> theta2 NEGATIVE (confirmed:
-#     solve_leg_ik(+40,-42,-186,0) -> theta2=+12.1, solve_leg_ik(-40,...)
-#     -> -12.1; enforced by dev_test_scripts/test_ik_math.py). So the 90deg
+#     behind the body), not forward. ik_solver.py's convention (documented
+#     in its class docstring, +x = forward): moving the foot forward
+#     strictly INCREASES theta2, moving it backward strictly decreases it,
+#     with theta2 = 0 exactly at the (x=0) zero pose above -- enforced by
+#     dev_test_scripts/test_ik_math.py (not hand-verified against a specific
+#     numeric example here, which would go stale the same way the old
+#     ZERO_FOOT_POSITION did on the last leg redesign). So the 90deg
 #     BACKWARD-swing hardstop -> target -90.0.
 HARDSTOP_LOGICAL_DEG = {
     "hip_aa": -30.0,

@@ -11,7 +11,18 @@ CALIB_OFFSETS / MOTOR_DIRS / SAFE_RANGE_DEG_BY_JOINT_TYPE are meant to be
 (re)written by qbi_factory_setup/QBi_homing_procedure.py after a fresh
 build or a servo/horn swap, then hand-tuned afterward as needed. This is a
 config file you're expected to edit directly, not a derived artifact.
+
+STANDING_POSE_DEGS / STANDING_FOOT_XYZ (bottom of this file) are the
+opposite: DERIVED from the values above (SAFE_RANGE_DEG_BY_JOINT_TYPE +
+the leg geometry), not hand-tuned. Don't hardcode a "standing" or
+"zero" position anywhere else -- import these instead, so a hardstop
+re-measurement or a leg redesign (a real event: THIGH_MM/SHIN_MM below
+changed from 80/106 to 90/105 mid-project) automatically propagates
+everywhere that cares, instead of leaving stale numbers for someone to
+rediscover the hard way.
 """
+
+import math
 
 SERIAL_PORT = "/dev/ttyUSB0"
 BAUD_RATE = 1_000_000
@@ -29,10 +40,10 @@ BAUD_RATE = 1_000_000
 BODY_LENGTH_MM = 170.0
 BODY_WIDTH_MM = 85.0
 HIP_LINK_MM = 42.0
-THIGH_MM = 80.0
-SHIN_MM = 106.0
+THIGH_MM = 90.0
+SHIN_MM = 105.0
 
-SERVO_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+SERVO_IDS = [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43]
 JOINT_NAMES = [
     "fl_hip_aa", "fl_hip_fe", "fl_knee",
     "fr_hip_aa", "fr_hip_fe", "fr_knee",
@@ -72,8 +83,8 @@ MOTOR_DIRS = [1, 1, -1, 1, 1, -1, 1, -1, 1, -1, 1, -1]
 #     after re-verifying on hardware.
 SAFE_RANGE_DEG_BY_JOINT_TYPE = {
     "hip_aa": (-30.0, 30.0),
-    "hip_fe": (-85.0, 0.0),
-    "knee": (-175.0, 0.0),
+    "hip_fe": (-90.0, 0.0),
+    "knee": (-180.0, 0.0),
 }
 
 
@@ -84,3 +95,44 @@ def joint_type(index):
 
 def safe_range_deg(index):
     return SAFE_RANGE_DEG_BY_JOINT_TYPE[joint_type(index)]
+
+
+# STANDING_POSE_DEGS: the bench "standing crouch" joint-space target used by
+# joint-space bench tests (e.g. dev_test_scripts/leg_common.py's sweep
+# center) -- the MIDPOINT of each joint's SAFE_RANGE_DEG_BY_JOINT_TYPE
+# (itself anchored to real, measured hardstops), not a hand-typed guess. A
+# hand-typed [0, 45, -90] used to live in leg_common.py, and its hip_fe sign
+# silently disagreed with ik_solver.py's own convention -- that mismatch
+# drove hip_fe into its hardstop on every joint-space sweep, and got "fixed"
+# by flipping motor_dir instead of fixing the stale constant. Deriving it
+# here, from data this file already owns, makes that whole class of drift
+# impossible.
+STANDING_POSE_DEGS = [sum(SAFE_RANGE_DEG_BY_JOINT_TYPE[jt]) / 2.0 for jt in JOINT_TYPES]
+
+
+def _standing_foot_xyz():
+    """Forward kinematics for STANDING_POSE_DEGS -- the (x, y, z) foot
+    position (mm, relative to the hip, LEFT-leg sign convention; mirror y
+    for right-side legs the same way every gait node already does) that
+    those joint angles put the foot at.
+
+    This is the inverse of ik_solver.QBiKinematics.solve_leg_ik, computed
+    INLINE here rather than by importing ik_solver.py -- ik_solver.py
+    imports ITS geometry constants FROM this file, so importing it back
+    would be a real circular import (which direction "wins" would depend on
+    which module happens to get imported first elsewhere in the codebase --
+    exactly the kind of fragile-by-accident behavior this file exists to
+    avoid). dev_test_scripts/test_ik_math.py's test_standing_pose_round_trips
+    cross-checks this formula against the real IK, so any drift between the
+    two fails loudly instead of silently.
+    """
+    t1, t2, t3 = (math.radians(d) for d in STANDING_POSE_DEGS)
+    x = THIGH_MM * math.sin(t2) + SHIN_MM * math.sin(t2 - t3)
+    z_eff = -(THIGH_MM * math.cos(t2) + SHIN_MM * math.cos(t2 - t3))
+    y0 = -HIP_LINK_MM  # left-leg convention
+    y = y0 * math.cos(t1) - z_eff * math.sin(t1)
+    z = y0 * math.sin(t1) + z_eff * math.cos(t1)
+    return (x, y, z)
+
+
+STANDING_FOOT_XYZ = _standing_foot_xyz()

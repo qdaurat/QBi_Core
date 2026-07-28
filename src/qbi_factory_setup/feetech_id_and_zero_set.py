@@ -26,7 +26,7 @@ qbi_robot_parameters.py so you can't typo the number):
 
 or by raw ID:
 
-    python3 src/qbi_factory_setup/feetech_id_and_zero_set.py --new-id 1
+    python3 src/qbi_factory_setup/feetech_id_and_zero_set.py --new-id 11
 """
 
 import argparse
@@ -79,6 +79,18 @@ def main():
 
         current_id = found[0]
         print(f"Found exactly one servo, current ID {current_id}.")
+
+        # ID and Baud_Rate both live in the servo's EEPROM address range (see
+        # table.py) -- if Lock is already 1 (e.g. this servo was locked
+        # during a previous setup pass, under an old ID scheme), writes to
+        # either register take effect LIVE for the rest of this power
+        # session (so the ping check right below can still pass) but are
+        # never persisted to flash, and silently revert to their old values
+        # on the next power-up. Unlock first, unconditionally, so this
+        # can't bite silently regardless of whether the ID actually needs
+        # to change.
+        driver.set_eeprom_lock(current_id, False)
+        time.sleep(0.05)
 
         if current_id != new_id:
             print(f"Writing new ID: {current_id} -> {new_id}")

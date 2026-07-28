@@ -14,7 +14,7 @@ class HardwareNode(Node):
         super().__init__('qbi_hardware')
 
         try:
-            self.driver = FeetechQBi(port=params.SERIAL_PORT, baud=params.BAUD_RATE)
+            self.driver = FeetechQBi(port=params.SERIAL_PORT, baud=params.BAUD_RATE, servo_ids=params.SERVO_IDS)
             self.driver.open()
             self.get_logger().info("Servo Driver Initialized (Round-Robin Mode)")
         except Exception as e:

@@ -29,7 +29,7 @@ def main():
     parser = argparse.ArgumentParser(description="Sweep one servo between its position limits")
     parser.add_argument("--port", default="/dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=1_000_000)
-    parser.add_argument("--id", type=int, default=1, help="Servo ID to move")
+    parser.add_argument("--id", type=int, default=11, help="Servo ID to move (11=fl_hip_aa; see qbi_robot_parameters.SERVO_IDS)")
     parser.add_argument("--min", type=int, default=0, dest="low", help="Low extreme, in raw steps (0-4095)")
     parser.add_argument("--max", type=int, default=4095, dest="high", help="High extreme, in raw steps (0-4095)")
     parser.add_argument("--speed", type=int, default=0, help="Raw speed register value")

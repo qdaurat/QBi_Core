@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "qbi_hardware"))
 from ik_solver import QBiKinematics, L1, L2, L3  # noqa: E402
+import qbi_robot_parameters as params  # noqa: E402
 
 ik = QBiKinematics()
 
@@ -53,13 +54,19 @@ def test_zero_pose_is_exact():
 
 
 def test_hip_fe_sign_forward_positive():
-    """+x (forward) -> theta2 positive; -x (backward) -> negative. The
-    hip_fe hardstop target (-90, backward) is derived from this fact."""
-    fwd = ik.solve_leg_ik(40, -42, -186, FL)[1]
-    back = ik.solve_leg_ik(-40, -42, -186, FL)[1]
-    assert fwd > 1.0, f"forward foot should give positive theta2, got {fwd}"
-    assert back < -1.0, f"backward foot should give negative theta2, got {back}"
-    assert abs(fwd + back) < 1e-9, "theta2 should be antisymmetric in x at zero pose"
+    """At fixed z, moving the foot forward (+x) strictly INCREASES theta2;
+    moving it backward (-x) strictly decreases it. (theta2 isn't simply
+    "positive for x>0" away from the exact zero pose -- a bent knee tilts
+    the thigh to compensate, so theta2's baseline at x=0 shifts with z; see
+    test_zero_pose_is_exact for the one point where it's exactly 0.) The
+    hip_fe hardstop target (-90, backward) is derived from this monotonic
+    relationship. z=-150 is an arbitrary depth comfortably inside the
+    workspace -- not tied to L2/L3's specific values, unlike an earlier
+    version of this test that hardcoded a near-full-extension z and broke
+    when the leg's dimensions changed."""
+    z = -150
+    back, mid, fwd = (ik.solve_leg_ik(x, -42, z, FL)[1] for x in (-40, 0, 40))
+    assert back < mid < fwd, f"theta2 should increase monotonically with x, got back={back:.1f} mid={mid:.1f} fwd={fwd:.1f}"
 
 
 def test_hip_aa_sign_mirrors_between_sides():
@@ -84,12 +91,22 @@ def test_knee_always_negative():
         assert theta3 <= 1e-9, f"positive knee angle {theta3} at ({x:.0f},{y:.0f},{z:.0f})"
 
 
-def test_standing_crouch_matches_known_values():
-    """The bench standing pose -- the exact numbers the calibration docs cite."""
-    t1, t2, t3 = ik.solve_leg_ik(0, -42, -150, FL)
-    assert abs(t1) < 1e-9
-    assert abs(t2 - (-42.61)) < 0.01, f"expected hip_fe ~ -42.61, got {t2:.2f}"
-    assert abs(t3 - (-73.33)) < 0.01, f"expected knee ~ -73.33, got {t3:.2f}"
+def test_standing_pose_round_trips():
+    """qbi_robot_parameters.STANDING_FOOT_XYZ, fed through the REAL IK, must
+    reproduce STANDING_POSE_DEGS. That file derives both from
+    SAFE_RANGE_DEG_BY_JOINT_TYPE + the leg geometry WITHOUT importing
+    ik_solver.py (a real circular import otherwise -- ik_solver.py imports
+    its geometry constants FROM qbi_robot_parameters.py), so its forward-
+    kinematics formula is a deliberate, separate copy of this module's
+    forward_kinematics(). This test is what keeps that copy honest -- unlike
+    a fixed pinned-values test, it self-updates on any future geometry
+    change instead of going stale (which is exactly what happened to the
+    pinned values this test used to check, after THIGH_MM/SHIN_MM changed
+    from 80/106 to 90/105)."""
+    expected = list(params.STANDING_POSE_DEGS)
+    actual = ik.solve_leg_ik(*params.STANDING_FOOT_XYZ, FL)
+    err = max(abs(a - b) for a, b in zip(actual, expected))
+    assert err < 1e-6, f"STANDING_FOOT_XYZ doesn't round-trip to STANDING_POSE_DEGS: {actual} vs {expected}"
 
 
 def test_left_right_mirror():

@@ -92,7 +92,7 @@ def main():
     parser = argparse.ArgumentParser(description="Benchmark real move speed across a speed/accel matrix")
     parser.add_argument("--port", default="/dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=1_000_000)
-    parser.add_argument("--id", type=int, default=5, help="Servo ID to move")
+    parser.add_argument("--id", type=int, default=11, help="Servo ID to move (11=fl_hip_aa; see qbi_robot_parameters.SERVO_IDS)")
     parser.add_argument("--low", type=int, default=1024, help="Low endpoint, raw steps (0-4095)")
     parser.add_argument("--high", type=int, default=3072, help="High endpoint, raw steps (0-4095)")
     parser.add_argument("--speeds", type=int, nargs="+", default=[200, 500, 1000, 1500, 2000, 3000])

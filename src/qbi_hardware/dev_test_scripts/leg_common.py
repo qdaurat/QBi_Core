@@ -1,6 +1,7 @@
 """Shared harness for the FL leg bench tests (test_leg_accuracy/smoothness/robustness.py).
 
-Servo 1 = hip AA, servo 2 = hip FE, servo 3 = knee -- this is joint indices
+Servo 11 = hip AA, servo 12 = hip FE, servo 13 = knee (leg 1 = FL, per the
+tens digit; ones digit is the joint within the leg) -- this is joint indices
 0-2 of the full 12-servo robot (fl_hip_aa, fl_hip_fe, fl_knee), i.e. leg_index=0
 in ik_solver.QBiKinematics. CALIB_OFFSETS/MOTOR_DIRS come from
 qbi_robot_parameters.py (indices 0-2) -- that file is the single source of
@@ -30,17 +31,15 @@ CENTER_STEPS = 2048
 
 _ik = QBiKinematics()
 
-# Foot position (mm, relative to hip) defining the bench "standing" crouch.
-STANDING_FOOT_XYZ = (0, -42, -150)
-
-# Logical joint degrees for the standing pose, DERIVED from the IK at import
-# time rather than hand-typed. A hand-typed [0, 45, -90] lived here before,
-# and its hip_fe sign disagreed with the IK's own convention (the true value
-# is about [0, -42.6, -73.3]) -- which made every joint-space sweep drive
-# hip_fe forward into the hardstop after a *correct* calibration, and kept
-# tricking us into flipping motor_dir to compensate. Deriving it here makes
-# that entire class of mismatch impossible.
-STANDING_POSE_DEGS = _ik.solve_leg_ik(*STANDING_FOOT_XYZ, LEG_INDEX)
+# Standing pose -- imported directly from qbi_robot_parameters.py, where it's
+# DERIVED from SAFE_RANGE_DEG_BY_JOINT_TYPE + the leg geometry rather than
+# hand-typed here. A hand-typed [0, 45, -90] used to live in this file, and
+# its hip_fe sign disagreed with the IK's own convention -- that mismatch
+# drove hip_fe into its hardstop on every joint-space sweep, and got "fixed"
+# by flipping motor_dir instead of fixing the stale constant. See that
+# file's STANDING_POSE_DEGS/STANDING_FOOT_XYZ comments for the derivation.
+STANDING_POSE_DEGS = params.STANDING_POSE_DEGS
+STANDING_FOOT_XYZ = params.STANDING_FOOT_XYZ
 
 
 def joint_deg_to_steps(joint_index, logical_deg):
@@ -69,7 +68,7 @@ def foot_to_logical_degrees(x, y, z):
 
 
 def foot_to_steps(x, y, z):
-    """Foot position (mm, relative to hip) -> 3 raw step targets for servos 1-3."""
+    """Foot position (mm, relative to hip) -> 3 raw step targets for servos 11-13."""
     ik_degrees = foot_to_logical_degrees(x, y, z)
     return [joint_deg_to_steps(i, deg) for i, deg in enumerate(ik_degrees)]
 

@@ -131,7 +131,7 @@ def main():
     pid_parser.add_argument("--i", type=int, default=None)
 
     battery_parser = sub.add_parser("battery", help="Read battery voltage off a servo")
-    battery_parser.add_argument("--id", type=int, default=1)
+    battery_parser.add_argument("--id", type=int, default=11)  # fl_hip_aa; see qbi_robot_parameters.SERVO_IDS
 
     state_parser = sub.add_parser("state", help="Dump position/velocity/load/voltage/temp for one servo")
     state_parser.add_argument("id", type=int)

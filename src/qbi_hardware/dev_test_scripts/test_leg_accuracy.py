@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manual hardware test: does the FL leg (servos 1-3) go where it's told?
+"""Manual hardware test: does the FL leg (servos 11-13) go where it's told?
 
 Commands the foot around a square (default 40x40mm) in the sagittal
 (fore-aft x height) plane, 6 points per side, pausing for Enter before each
@@ -7,8 +7,8 @@ move so you can measure foot position by hand between points.
 
 y is held fixed the whole time, so the leg stays in one vertical plane and
 won't move side-to-side -- at y=-42mm (=hip link length L1) the hip-roll
-joint (servo 1) computes to exactly 0deg for any x/z, so this only exercises
-hip-pitch (servo 2) and knee (servo 3).
+joint (servo 11) computes to exactly 0deg for any x/z, so this only exercises
+hip-pitch (servo 12) and knee (servo 13).
 
 Not part of the automated colcon/pytest suite -- opens a real serial port
 and physically moves a connected leg. Run it directly:

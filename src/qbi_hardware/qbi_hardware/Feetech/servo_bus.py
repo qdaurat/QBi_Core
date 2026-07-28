@@ -55,7 +55,16 @@ class ServoState:
 class FeetechQBi:
     """Driver for a bus of FeeTech STS3215 servos."""
 
-    def __init__(self, port="/dev/ttyUSB0", baud=1_000_000, servo_ids=range(1, 13), timeout=0.05):
+    def __init__(self, port="/dev/ttyUSB0", baud=1_000_000, servo_ids=(), timeout=0.05):
+        # self.servo_ids isn't read anywhere in this class or by any caller
+        # (every real caller passes explicit IDs to each method instead) --
+        # it exists only so callers who don't care can omit the argument.
+        # NOT defaulted to QBi's actual IDs on purpose: this driver is meant
+        # to know about servo IDs and registers only (see class docstring),
+        # so hardcoding qbi_robot_parameters.SERVO_IDS here would be a
+        # second copy of that list, free to silently drift out of sync with
+        # it the same way the old range(1, 13) default did after the ID
+        # scheme changed to the two-digit leg/joint numbering.
         self.servo_ids = list(servo_ids)
         self._port_handler = PortHandler(port=port, baud=baud, timeout=timeout)
         self._protocol = ProtocolPacketHandler(self._port_handler)
