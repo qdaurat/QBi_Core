@@ -46,11 +46,21 @@ def forward_kinematics(t1_deg, t2_deg, t3_deg, leg_index):
 
 
 def test_zero_pose_is_exact():
-    """Fully straight leg (foot straight down at |y|=L1) must give exactly
-    [0, 0, 0] -- this anchors the entire homing procedure's zero pose."""
+    """Fully straight leg (foot straight down at |y|=L1) must give
+    [0, 0, 0] -- this anchors the entire homing procedure's zero pose.
+
+    Tolerance is 1e-4deg, not exactly 0: at this EXACT pose cos_theta3
+    lands exactly on -1, where acos's derivative is infinite, so any
+    ordinary floating-point rounding in computing d gets amplified --
+    genuine numerical ill-conditioning at this one singular point, not an
+    IK correctness issue (1e-4deg is ~1000x below a single servo step).
+    The magnitude of that amplification depends on L2/L3's specific
+    values, which is exactly why this went from ~1e-12deg (with the old
+    80/106 geometry) to ~1e-6deg after re-measuring SHIN_MM to 101.7 --
+    still utterly negligible, but past a naively tight threshold."""
     for leg, y in ((FL, -L1), (FR, L1)):
         for angle in ik.solve_leg_ik(0, y, -(L2 + L3), leg):
-            assert abs(angle) < 1e-9, f"zero pose not exact for leg {leg}"
+            assert abs(angle) < 1e-4, f"zero pose not exact for leg {leg}"
 
 
 def test_hip_fe_sign_forward_positive():
@@ -124,7 +134,19 @@ def test_left_right_mirror():
 
 
 def test_fk_round_trip():
-    """IK(FK(angles)) == angles across random reachable poses, both sides."""
+    """IK(FK(angles)) == angles across random reachable poses, both sides.
+
+    Skips poses within 10% of the hip-link cylinder surface (yz_dist ~
+    L1) -- solve_leg_ik's phi_2 = acos(L1/yz_dist) has an infinite
+    derivative right at that boundary, so ordinary floating-point
+    rounding gets amplified into a real (if physically meaningless)
+    round-trip mismatch there. This used to be approximated by a flat
+    "z > -20" cutoff, which was really just a proxy for staying away
+    from this cylinder -- close enough for the old 80/106 geometry that
+    it never got exercised, but not for every L1/L2/L3 combination (a
+    random sample landed at yz_dist/L1 = 1.00003 after re-measuring
+    SHIN_MM, and failed). Checking the actual condition instead of a
+    proxy for it makes this robust to any future geometry change."""
     rng = random.Random(2)
     checked = 0
     for _ in range(5000):
@@ -133,7 +155,7 @@ def test_fk_round_trip():
         t3 = rng.uniform(-150, -5)
         leg = rng.choice((FL, FR))
         x, y, z = forward_kinematics(t1, t2, t3, leg)
-        if z > -20:  # skip degenerate foot-near/above-hip poses
+        if z > -20 or math.sqrt(y**2 + z**2) < L1 * 1.1:
             continue
         solved = ik.solve_leg_ik(x, y, z, leg)
         err = max(abs(a - b) for a, b in zip(solved, (t1, t2, t3)))

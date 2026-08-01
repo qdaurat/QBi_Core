@@ -6,9 +6,9 @@ Commands the foot around a square (default 40x40mm) in the sagittal
 move so you can measure foot position by hand between points.
 
 y is held fixed the whole time, so the leg stays in one vertical plane and
-won't move side-to-side -- at y=-42mm (=hip link length L1) the hip-roll
-joint (servo 11) computes to exactly 0deg for any x/z, so this only exercises
-hip-pitch (servo 12) and knee (servo 13).
+won't move side-to-side -- at y=-HIP_LINK_MM the hip-roll joint (servo 11)
+computes to exactly 0deg for any x/z, so this only exercises hip-pitch
+(servo 12) and knee (servo 13).
 
 Not part of the automated colcon/pytest suite -- opens a real serial port
 and physically moves a connected leg. Run it directly:
@@ -47,13 +47,17 @@ def main():
     parser = argparse.ArgumentParser(description="FL leg accuracy bench test -- traces a square")
     parser.add_argument("--port", default="/dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=1_000_000)
-    parser.add_argument("--speed", type=int, default=800, help="Goal_Velocity, raw units")
-    parser.add_argument("--y", type=float, default=-42, help="Fixed sideways foot offset, mm")
-    parser.add_argument("--center-x", type=float, default=0, help="Square center, fore/aft mm")
-    parser.add_argument("--center-z", type=float, default=-140, help="Square center, height mm")
+    parser.add_argument("--speed", type=int, default=0, help="Goal_Velocity, raw units")
+    parser.add_argument("--y", type=float, default=-lc.params.HIP_LINK_MM,
+                         help="Fixed sideways foot offset, mm (default: -HIP_LINK_MM, keeps hip_aa "
+                              "at exactly 0deg -- see qbi_robot_parameters.py)")
+    parser.add_argument("--center-x", type=float, default=lc.params.STANDING_FOOT_XYZ[0],
+                         help="Square center, fore/aft mm (default: qbi_robot_parameters.STANDING_FOOT_XYZ)")
+    parser.add_argument("--center-z", type=float, default=lc.params.STANDING_FOOT_XYZ[2],
+                         help="Square center, height mm (default: qbi_robot_parameters.STANDING_FOOT_XYZ)")
     parser.add_argument("--side", type=float, default=40, help="Square side length, mm")
-    parser.add_argument("--points-per-side", type=int, default=3)
-    parser.add_argument("--tolerance", type=int, default=10, help="Arrival tolerance, steps")
+    parser.add_argument("--points-per-side", type=int, default=5)
+    parser.add_argument("--tolerance", type=int, default=6, help="Arrival tolerance, steps")
     parser.add_argument("--timeout", type=float, default=3.0)
     parser.add_argument("--poll-interval", type=float, default=0.02)
     args = parser.parse_args()

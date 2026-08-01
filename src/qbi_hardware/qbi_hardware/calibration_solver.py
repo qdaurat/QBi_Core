@@ -1,5 +1,8 @@
-"""Solve a joint's calib_offset/motor_dir from two (raw_steps, IK-computed
-logical degrees) reference poses.
+"""Solve a joint's calib_offset/motor_dir from reference poses (raw_steps,
+IK-computed logical degrees) -- solve_calibration solves both from two
+poses; solve_offset solves ONLY calib_offset from two poses when motor_dir
+is already known (a pre-established constant from
+qbi_robot_parameters.MOTOR_DIRS, not something this file solves for).
 
 Shared by test_manual/find_calibration.py (one bench leg) and
 qbi_factory_setup/QBi_homing_procedure.py (all 4 legs) -- extracted here so
@@ -44,3 +47,28 @@ def solve_calibration(raw_a, logical_a, raw_b, logical_b):
     motor_dir = 1 if dir_estimate > 0 else -1
     offset = ra - logical_a * motor_dir
     return motor_dir, offset, dir_estimate
+
+
+def solve_offset(raw_a, logical_a, raw_b, logical_b, motor_dir):
+    """Solve calib_offset from two reference poses, given an ALREADY-KNOWN
+    motor_dir (unlike solve_calibration, which solves for both).
+
+    logical = (raw_deg - offset) * motor_dir  =>  offset = raw_deg - logical * motor_dir
+    (motor_dir is +-1, so multiplying and dividing by it are the same thing).
+
+    Solved independently from EACH pose and returned as a pair rather than
+    pre-averaged -- the caller decides how much disagreement between the
+    two is acceptable (ordinary hand-positioning imprecision gives a small
+    disagreement; a real mistake -- wrong hardstop logical value, wrong
+    MOTOR_DIRS entry, or a pose that wasn't actually where you thought --
+    gives a large one).
+
+    Returns None if the two poses are too close together (in raw degrees)
+    for the comparison to mean anything -- see MIN_POSE_SEPARATION_DEG.
+    """
+    ra, rb = raw_deg(raw_a), raw_deg(raw_b)
+    if abs(ra - rb) < MIN_POSE_SEPARATION_DEG:
+        return None
+    offset_a = ra - logical_a * motor_dir
+    offset_b = rb - logical_b * motor_dir
+    return offset_a, offset_b

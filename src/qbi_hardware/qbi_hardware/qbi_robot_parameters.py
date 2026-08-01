@@ -41,7 +41,7 @@ BODY_LENGTH_MM = 170.0
 BODY_WIDTH_MM = 85.0
 HIP_LINK_MM = 42.0
 THIGH_MM = 90.0
-SHIN_MM = 105.0
+SHIN_MM = 101.7
 
 SERVO_IDS = [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43]
 JOINT_NAMES = [
@@ -52,16 +52,9 @@ JOINT_NAMES = [
 ]
 JOINT_TYPES = ["hip_aa", "hip_fe", "knee"]
 
-# UNCONFIRMED for indices 0-2 (FL leg, the one bench leg tested so far): a
-# visual test that set motor_dir=[1,1,1] made the joint-space sweep LOOK
-# more synchronized, but that does not validate calibration -- motor_dir's
-# sign only changes rotation direction, not sweep magnitude/timing, so a
-# symmetric sweep looks "in sync" for any consistent sign choice. Re-run
-# QBi_homing_procedure.py (IK-anchored two-pose solve, not a visual check)
-# for a trustworthy answer before relying on these for real gait control.
 # Indices 3-11 (FR/RL/RR legs) are inherited from the original repo and
 # have NEVER been validated against real hardware on this specific robot.
-CALIB_OFFSETS = [-0.06, 42.19, -87.28, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+CALIB_OFFSETS = [-1.52, 9.32, -85.74, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 MOTOR_DIRS = [1, 1, -1, 1, 1, -1, 1, -1, 1, -1, 1, -1]
 
 # Safe logical-degree range PER JOINT TYPE, not per-servo -- calibration
