@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'controller_node = qbi_controller.controller_node:main',
+            'qbi_native = qbi_controller.native_controller_cli:main',
         ],
     },
 )

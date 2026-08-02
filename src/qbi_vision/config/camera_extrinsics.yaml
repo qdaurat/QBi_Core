@@ -1,0 +1,6 @@
+# Camera extrinsic calibration (mount position relative to body)
+# Used by geometry.py for bearing estimation
+
+mount_height_mm: 120.0
+mount_tilt_deg: 5.0
+mount_forward_offset_mm: 85.0
