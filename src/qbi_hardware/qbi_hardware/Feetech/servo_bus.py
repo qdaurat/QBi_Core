@@ -122,7 +122,12 @@ class FeetechQBi:
         model_number = self.read_reg(servo_id, "Model_Number")
         return model_number if model_number is not None else 0
 
-    def scan(self, id_range=range(0, 20)):
+    def scan(self, id_range=range(0, 50)):
+        # Default was range(0, 20) -- fine under the old sequential 1-12 ID
+        # scheme, but QBi's real IDs now go up to 43 (two-digit leg/joint
+        # numbering, e.g. 42 = rr_hip_fe), so that default silently missed
+        # most of the robot. 50 covers the real scheme plus factory-default
+        # headroom; still cheap since ping() only costs a timeout per miss.
         return [servo_id for servo_id in id_range if self.ping(servo_id) is not None]
 
     def get_position_limits(self, servo_id):

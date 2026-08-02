@@ -19,12 +19,12 @@ from Feetech import FeetechQBi  # noqa: E402
 from ik_solver import QBiKinematics  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
-SERVO_IDS = params.SERVO_IDS[0:3]
-JOINT_NAMES = params.JOINT_NAMES[0:3]
+SERVO_IDS = params.SERVO_IDS[3:6]
+JOINT_NAMES = params.JOINT_NAMES[3:6]
 LEG_INDEX = 0  # FL, per ik_solver.QBiKinematics.solve_leg_ik
 
-CALIB_OFFSETS = params.CALIB_OFFSETS[0:3]
-MOTOR_DIRS = params.MOTOR_DIRS[0:3]
+CALIB_OFFSETS = params.CALIB_OFFSETS[3:6]
+MOTOR_DIRS = params.MOTOR_DIRS[3:6]
 
 STEPS_PER_DEGREE = 4096 / 360.0
 CENTER_STEPS = 2048

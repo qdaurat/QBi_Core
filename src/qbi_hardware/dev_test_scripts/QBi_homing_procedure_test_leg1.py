@@ -65,8 +65,8 @@ import QBi_homing_procedure as homing  # noqa: E402 (reused only for write_calib
 from calibration_solver import raw_deg, solve_offset, MIN_POSE_SEPARATION_DEG  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
-SERVO_IDS = params.SERVO_IDS[0:3]
-JOINT_NAMES = params.JOINT_NAMES[0:3]
+SERVO_IDS = params.SERVO_IDS[3:6]
+JOINT_NAMES = params.JOINT_NAMES[3:6]
 JOINT_TYPES = params.JOINT_TYPES  # ["hip_aa", "hip_fe", "knee"]
 
 # Foot position that gives exactly [0,0,0] for all 3 joints, for ANY
