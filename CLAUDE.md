@@ -7,133 +7,150 @@ harmless mischief (startling the household). Keep the tone in mind when
 prioritizing features — reliability of "detect human → follow → bark" matters
 more than polish elsewhere.
 
+## This is a pure-Python repo — no ROS2
+ROS2 was removed deliberately. There is no workspace, no `src/`, no
+`package.xml`, no `colcon build`, no message bus. A separate repo holds the
+ROS2 work. **Do not reintroduce rclpy, ament, launch files, or `src/`
+nesting here.**
+
+Every module is a plain Python package at the repo root, run with
+`python3 -m <module>.<script>` from `QBi_Core/`.
+
+Because there's no message bus, components compose by **importing each
+other**, not by publishing topics. A behavior is one process that owns a
+camera, a gait engine, and the servo bus.
+
 ## Hardware
 - **Actuators**: 12x FeeTech STS3215 7.4V smart servos, serial bus protocol
-  (not PWM). Currently wired via USB-serial at `/dev/ttyUSB0`, 1,000,000 baud.
-- **Compute**: Raspberry Pi 5.
-- **Vision**: Arducam Raspberry Pi Camera Module 3 Wide (CSI/libcamera, not
-  RealSense — see Known Issues).
-- **Audio out**: USB speaker.
+  (not PWM), on `/dev/ttyUSB0` at 1,000,000 baud. Servo IDs are
+  `11,12,13, 21,22,23, 31,32,33, 41,42,43` (leg x joint) — **not** 1-12.
+- **Compute**: Raspberry Pi 5 (4 cores, 4GB), Ubuntu 24.04.
+  Note it's Ubuntu, not Raspberry Pi OS: `python3-picamera2` has no apt
+  candidate here, which is why vision uses GStreamer/libcamerasrc instead.
+- **Vision**: Arducam Camera Module 3 Wide (IMX708) on the **CAM1** connector.
+  Requires `dtoverlay=imx708,cam1` in `/boot/firmware/config.txt` (already
+  applied). Mounted upside-down, so frames are rotated 180 by default.
+- **IMU**: BNO085 9-axis on the Pi's SDA/SCL header pins, I2C bus 1,
+  address 0x4b (falls back to 0x4a). Installed and working.
+- **Audio out**: USB speaker, played via `mpg123`.
 - **Custom PCB**: user will provide a KiCad project later, for power
-  delivery, fusing, and a 9-axis IMU that mounts on the PCB. No IMU code
-  exists yet anywhere in this repo — it's planned, not implemented.
+  delivery and fusing. The IMU is already wired to the header in the
+  meantime.
 
 ## Repo layout
-This is a ROS2 (ament_python) workspace living in `QBi_Core/`.
-
 ```
 QBi_Core/
-├── sounds/                    # mp3s: dog-bark.mp3 (used), duck-quack/fahhh/thud (unused, spare)
-├── yolov8n.pt                 # stock Ultralytics YOLOv8-nano weights, committed to git
-└── src/
-    ├── qbi_controller/        # early demo node, largely superseded (see below)
-    ├── qbi_hardware/          # servo driver, IK, gait nodes — the real control stack
-    ├── qbi_monitor/           # battery/estop monitor + OLED dashboard
-    ├── YOLO_stream_bark_test/ # standalone (non-ROS) camera+YOLO+bark demo script
-    └── realsense-ros/         # dead: orphaned empty gitlink, unused, safe to remove
+├── qbi_hardware/       servo bus, IK, geometry/calibration constants
+├── qbi_controller/     gait engine, gamepad, run_controller.py
+├── qbi_imu/            BNO085 driver + run_imu.py
+├── qbi_vision/         camera, detection, tracking, calibration
+├── qbi_behavior/       looking-for-person, following-person
+├── qbi_monitor/        battery watchdog, OLED dashboard
+├── qbi_factory_setup/  one-off servo ID assignment / homing
+├── sounds/             dog-bark.mp3 (used) + spares
+└── yolov8n.pt          stock YOLOv8-nano weights, committed
 ```
 
-### `qbi_hardware` (the core package)
-- `hardware_node.py` — `FeetechDriver` class implements the raw STS3215
-  serial protocol (sync write to Goal Position @ addr 0x2A, read Present
-  Position/Load/Voltage/Temp @ addr 0x38). `HardwareNode` ROS node: 12 servo
-  IDs (1-12), joint names `{fl,fr,rl,rr}_{hip_aa,hip_fe,knee}`, hardcoded
-  per-motor `calib_offsets`/`motor_dirs` (physically calibrated for this
-  specific robot — don't regenerate generically). Subscribes
-  `/qbi/joint_commands` (Float64MultiArray, 12 elements, degrees), publishes
-  `/qbi/joint_states` (JointState @ 50Hz, round-robin polls 1 motor/tick to
-  keep the bus fast enough). On shutdown, torque-disables all servos safely.
-- `ik_solver.py` — `QBiKinematics`: analytic 3-DOF leg IK. Robot dims (mm):
-  body L=170, W=85, hip link L1=42, thigh L2=80, shin L3=106.
-- Gait/demo nodes (all publish to `/qbi/joint_commands` via IK @ 50Hz):
-  `marching_node.py` (in-place trot), `pushup_node.py`, `wide_stance.py`.
-- `walking_node.py` — most developed gait node. Subscribes `/joy`
-  (sensor_msgs/Joy): left stick Y = stride, right stick X = turn, button 0
-  (PS4 "X") toggles stand/sit. Differential steering
-  (`stride_left/right = stride ∓ turn`), smoothed target blending, dynamic
-  step height scaled by speed. This is the node to build actual walking on.
-- `relax.py`, `lock_eeprom.py`, `calm_down.py` — standalone CLI utility
-  scripts (not ROS nodes, not setup.py entry points except `relax`).
-  `calm_down.py`'s "lower P gain" logic is currently a no-op bug
-  (`p * 1` — multiplier never actually applied).
-- Launch: `teleop.launch.py` brings up `joy_node` + `walking_node` +
-  `hardware_node`. No camera/IMU/vision nodes launched anywhere yet.
+### `qbi_hardware` — the foundation
+- `qbi_robot_parameters.py` — **the single source of truth** for serial
+  config, link lengths, servo IDs, joint names, per-motor calibration
+  offsets/directions, and per-joint-type safe ranges. Never hardcode any of
+  these elsewhere; import from here. `STANDING_POSE_DEGS` /
+  `STANDING_FOOT_XYZ` at the bottom are *derived*, not hand-tuned.
+- `ik_solver.py` — `QBiKinematics.solve_leg_ik(x, y, z, leg_index)` returns
+  `[theta1, theta2, theta3]` in degrees. Leg index 0=FL, 1=FR, 2=RL, 3=RR.
+  Frame is relative to the **hip joint**: +x forward, +z up, y negative
+  outboard for left legs and positive outboard for right legs. Unreachable
+  targets are projected/clamped, never raised.
+- `servo_driver.py` — `ServoDriver`, the ROS-free replacement for the old
+  `hardware_node`. Owns the bus and the degrees↔steps conversion (safe-range
+  clamp → motor direction → calibration offset → steps). Context manager;
+  `__exit__` torque-disables. Round-robin `poll_one()` refreshes one servo
+  per tick to stay within the 50Hz budget.
+- `Feetech/` — raw STS3215 serial protocol. Don't bypass it.
+- `dev_test_scripts/` — hardware bench tests (need a robot) plus
+  `test_ik_math.py`, which does not.
 
 ### `qbi_controller`
-- `controller_node.py` — early demo ("breathing" sine motion) publishing a
-  **3-element** array while `hardware_node` expects 12. Inconsistent/stale,
-  effectively superseded by `qbi_hardware`'s gait nodes. Treat as legacy
-  unless told otherwise.
+- `gait_engine.py` — `GaitEngine.update(dt)` returns 4 `(x, y, z)` foot
+  targets in the IK's hip frame. Gaits are defined by `phases` + `duty` +
+  `freq`: `trot` (diagonal pairs, duty 0.5), `walk` (4-beat, duty 0.75, three
+  feet down), `bound` (front pair then rear pair). Differential steering via
+  `stride_for_leg()`. Pure math — no I/O, fully unit-testable.
+- `joystick_handler.py` — evdev gamepad reader on a background thread. Axis
+  ranges come from the driver's `absinfo`, because the same DualShock 4
+  reports sticks as 0..255 on some drivers and -32768..32767 on others.
+- `run_controller.py` — **the script that makes the robot move.** Fixed 50Hz
+  loop: input → gait → IK → bus. `RobotController` is also the reusable
+  class the behaviors drive.
+- `test_gait_engine.py` — 14 hardware-free tests. The critical one is
+  `test_all_gaits_stay_in_safe_range`, which sweeps every gait × stride ×
+  turn × height through the IK and asserts nothing exceeds the safe ranges.
+  **Run it after any gait change.**
 
-### `qbi_monitor`
-- `monitor_node.py` — real ROS node: subscribes `/qbi/battery_voltage`
-  (Float32), publishes `/qbi/estop` (Bool) if voltage < `MIN_VOLTAGE=6.8`.
-  **Nothing currently publishes to `/qbi/battery_voltage`** — it's a stub
-  waiting for a real source.
-  `qbi_controller`'s estop subscriber also expects a 3-element safe pose,
-  same mismatch as above.
-- `battery_monitor.py` — standalone script (not a ROS node), reads real
-  voltage off servo ID 1 (addr 0x3E) as a battery proxy, prints a CLI
-  progress bar. Not wired into `monitor_node`'s topic — that's the gap to
-  close to make estop-on-low-battery actually work.
-- `qbi_dashboard.py` — standalone script driving a physical SSD1306 128x64
-  I2C OLED (IP/CPU%/RAM%/temp), independent of ROS2.
+### `qbi_vision`
+- `camera.py` — GStreamer `libcamerasrc` via OpenCV, background thread that
+  always keeps only the newest frame. `open()` discards frames for ~0.8s
+  first: the IMX708's auto-exposure starts fully closed, so frame #1 is
+  black. Auto-loads a saved calibration, rescaling K if the capture
+  resolution differs from the calibrated one.
+- `detector.py` — YOLOv8 filtered to COCO class 0. Thread-capped (default 2)
+  so the gait loop keeps cores.
+- `tracker.py` — deliberately *not* general multi-object tracking. Locks one
+  person, prefers the nearest detection to last frame's position (so a
+  passer-by can't steal the lock by being bigger), coasts through brief
+  occlusions.
+- `geometry.py` — bbox → **bearing** (reliable) + **closeness** (a proxy,
+  bbox height / frame height). Deliberately not metres.
+- `webstream.py` — stdlib MJPEG server. The Pi is headless over SSH, so
+  `cv2.imshow` usually has nowhere to draw.
+- `calibrate_camera.py` — checkerboard calibration with coverage tracking.
 
-### `YOLO_stream_bark_test` (vision + bark demo)
-Not a ROS2 package — plain Python script, run manually in a venv, entirely
-disconnected from the ROS2 side (no estop/joint integration yet). Current
-pipeline:
-1. Camera frames come from an external GStreamer pipeline
-   (`libcamerasrc ! ... ! tcpserversink port=8888`, run manually beforehand),
-   consumed via `cv2.VideoCapture("tcp://127.0.0.1:8888")`. Frame is flipped
-   180° (camera mounted upside-down/reversed).
-2. YOLOv8n inference per frame; COCO class 0 ("person") triggers bark logic
-   with a 5s cooldown.
-3. Bark playback: `mpg123 -a hw:0,0 <path>/dog-bark.mp3` via detached
-   `os.system(... &)`.
-4. Streams annotated MJPEG over Flask at `:5000/`.
-- **Known path mismatch**: script hardcodes `~/qbi_genie/sounds/...` and a
-  LAN IP (`10.0.0.189`) from wherever it was last deployed on the Pi — these
-  won't match this repo's actual paths and will need updating per-deployment.
-- This script is the seed for the "detect human → bark" feature but has no
-  following/movement logic yet, and isn't integrated with `qbi_hardware`.
+### `qbi_behavior`
+- `vision_source.py` — runs camera+detector+tracker on a background thread at
+  ~8Hz so the 50Hz gait loop never blocks on 100ms+ inference.
+- `qbi_looking_for_person.py` — sweep-and-scan search; exits 0 on finding
+  someone, so it composes with `&&`.
+- `qbi_following_person.py` — proportional turn-and-approach on bearing and
+  closeness, with a lost-target grace period. Optional bark.
 
-## Known issues / stubs (don't silently "fix" without asking — some are intentional tradeoffs, some are real gaps)
-- `qbi_controller` 3-element vs `qbi_hardware` 12-element array mismatch.
-- `/qbi/battery_voltage` has no publisher; estop-on-low-battery is dead code.
-- `calm_down.py` PID adjustment is a no-op.
-- `src/realsense-ros` is an orphaned, empty, unused gitlink (no
-  `.gitmodules`) — leftover from evaluating RealSense before settling on the
-  Arducam CSI camera. Safe to `git rm` if asked to clean up.
-- No package has a real `<description>`/license in `package.xml` (still
-  `TODO:` placeholders); no README at repo root.
-- No custom unit tests anywhere — only unmodified ament boilerplate
-  (copyright/flake8/pep257 checks).
-- No IMU code yet (hardware isn't installed — comes with the future PCB).
+## Conventions
+- **Units**: degrees over module boundaries and IK output; millimetres for IK
+  input/geometry; steps (0-4095, center 2048) only inside `ServoDriver` and
+  the `Feetech` layer.
+- **Joint order**: `fl_hip_aa, fl_hip_fe, fl_knee, fr_*, rl_*, rr_*` — FL,
+  FR, RL, RR; hip abduction/adduction, hip flex/extend, knee.
+- **Leg indices**: 0=FL, 1=FR, 2=RL, 3=RR everywhere.
+- **Runnable scripts** are named `run_*.py` (or `qbi_*.py` for behaviors) and
+  live at module top level with an `argparse` CLI and a `main(argv=None)`.
+- **Anything that can move the robot defaults to a dry run**; `--hardware`
+  is opt-in. Preserve this.
+- Drivers that talk to absent hardware **do not raise on construction** —
+  they expose `.available` instead, so the rest of the stack stays runnable
+  on a half-built robot.
 
-## Roadmap toward the stated goal
-Rough gap list from "current state" to "walks around, detects human, follows
-it, barks":
-1. Get `walking_node.py` actually moving the robot forward reliably (it's
-   currently the most complete gait, teleop via joystick).
-2. Bring the vision/YOLO pipeline into the ROS2 graph (a proper node instead
-   of a standalone Flask script) so detection can drive motion commands.
-3. Add a "follow" behavior: turn/walk toward detected person's bounding-box
-   position instead of just triggering a bark.
-4. Wire real battery voltage into `/qbi/battery_voltage` (adapt
-   `battery_monitor.py`'s servo-voltage-read approach) so estop is real.
-5. Once the PCB arrives: integrate 9-axis IMU (likely for balance/orientation
-   feedback, not yet designed) and switch power/fusing to the custom board.
-6. Resolve `qbi_controller` vs `qbi_hardware` array-length mismatch (retire
-   or fix `qbi_controller`).
+## Known issues / gaps
+- **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°
+  horizontal from the 102° diagonal spec). Run `calibrate_camera` before
+  trusting anything metric.
+- **Calibration offsets are only real for the FL leg.** `CALIB_OFFSETS`
+  indices 3-11 (FR/RL/RR) are still zeros inherited from the original repo
+  and have never been validated on this robot. Walking will be uneven until
+  `qbi_factory_setup/QBi_homing_procedure.py` is run on all four legs.
+- `THIGH_MM`/`SHIN_MM` (90/101.7) are not re-measured for the current leg
+  build. Doesn't affect calibration, does affect IK accuracy when walking.
+- No obstacle avoidance. The follow behavior will walk into furniture.
+- Battery monitoring reads servo supply voltage as a proxy; there's no
+  dedicated sense line, and the reading sags under load.
+- Behaviors don't auto-switch — `--search-first` chains them manually.
+- `qbi_monitor/qbi_dashboard.py` (SSD1306 OLED) is standalone and untouched
+  by the de-ROS work.
 
-## Conventions observed in this repo
-- ROS topics under `/qbi/*` namespace: `joint_commands`, `joint_states`,
-  `estop`, `battery_voltage`.
-- Joint order/names: `fl_hip_aa, fl_hip_fe, fl_knee, fr_hip_aa, fr_hip_fe,
-  fr_knee, rl_hip_aa, rl_hip_fe, rl_knee, rr_hip_aa, rr_hip_fe, rr_knee`
-  (FL, FR, RL, RR leg order; hip abduction/adduction, hip flex/extend, knee).
-- Servo IDs 1-12 map 1:1 to the joint order above.
-- Units: degrees over ROS topics/IK output; millimeters for IK
-  input/geometry; steps (0-4095, center 2048) only inside `hardware_node`'s
-  serial layer.
+## Working on this repo
+- Run everything from the repo root.
+- Before any gait/IK change lands: `python3 qbi_controller/test_gait_engine.py`
+  and `python3 qbi_hardware/dev_test_scripts/test_ik_math.py`. Both are
+  hardware-free and fast.
+- First hardware run of anything new: hold the robot off the ground.
+- Closing `ServoDriver` torque-disables all servos — the robot **drops**.
+  `RobotController.sit_and_stop()` lowers it first.

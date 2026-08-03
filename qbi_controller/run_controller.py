@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Drive the robot. This is the script you run to make QBi move.
+
+    python3 -m qbi_controller.run_controller              # dry run, no servos
+    python3 -m qbi_controller.run_controller --hardware   # actually move
+    python3 -m qbi_controller.run_controller --hardware --imu
+
+Gamepad (optional -- without one, use --stride/--turn to drive open-loop):
+    left stick Y   forward / backward
+    right stick X  turn
+    CROSS          stand / sit toggle
+    SQUARE         trot      TRIANGLE  walk      CIRCLE  bound
+    OPTIONS        relax (torque off) and quit
+
+The loop is a fixed 50Hz: joystick -> gait engine -> IK -> servo bus.
+"""
+
+import argparse
+import math
+import signal
+import sys
+import time
+
+from qbi_hardware.ik_solver import QBiKinematics
+from qbi_hardware import qbi_robot_parameters as params
+from .gait_engine import GaitEngine, LEG_NAMES
+
+CONTROL_HZ = 50.0
+CONTROL_DT = 1.0 / CONTROL_HZ
+
+
+class RobotController:
+    """Ties gamepad + gait engine + IK + servo bus into one 50Hz loop."""
+
+    def __init__(self, driver=None, joystick=None, imu=None,
+                 gait="trot", stand_height=150.0, verbose=True):
+        self.driver = driver          # None => dry run
+        self.joystick = joystick      # None => no gamepad
+        self.imu = imu                # None => no IMU
+        self.verbose = verbose
+
+        self.ik = QBiKinematics()
+        self.gait = GaitEngine(gait=gait, stand_height_mm=stand_height)
+
+        # Open-loop fallback when there's no gamepad attached.
+        self.manual_stride = 0.0
+        self.manual_turn = 0.0
+
+        self.running = False
+        self.tick = 0
+        self._last_report = 0.0
+
+    # -- one tick ----------------------------------------------------------
+
+    def joint_angles(self, foot_targets):
+        """Run IK on all 4 legs -> flat list of 12 joint angles in degrees."""
+        angles = []
+        for leg, (x, y, z) in enumerate(foot_targets):
+            angles.extend(self.ik.solve_leg_ik(x, y, z, leg))
+        return angles
+
+    def step(self, dt=CONTROL_DT):
+        """Advance one control tick. Returns the 12 joint angles commanded."""
+        self._read_input()
+
+        foot_targets = self.gait.update(dt=dt)
+        angles = self.joint_angles(foot_targets)
+
+        if self.driver is not None:
+            self.driver.command(angles)
+            # One servo per tick keeps the bus fast enough for 50Hz while
+            # still refreshing every joint's state ~4x/second.
+            self.driver.poll_one()
+
+        self.tick += 1
+        return angles
+
+    def _read_input(self):
+        if self.joystick is None or not self.joystick.connected:
+            self.gait.set_command(self.manual_stride, self.manual_turn)
+            return
+
+        self.gait.set_command(self.joystick.axis("left_y"),
+                              self.joystick.axis("right_x"))
+
+        if self.joystick.was_pressed("cross"):
+            standing = self.gait.toggle_stand()
+            self._say("standing up" if standing else "sitting down")
+
+        for button, gait_name in (("square", "trot"),
+                                  ("triangle", "walk"),
+                                  ("circle", "bound")):
+            if self.joystick.was_pressed(button) and self.gait.gait_name != gait_name:
+                self.gait.set_gait(gait_name)
+                self._say(f"gait -> {gait_name}")
+
+        if self.joystick.was_pressed("options"):
+            self._say("OPTIONS pressed -- stopping")
+            self.running = False
+
+    # -- the loop ----------------------------------------------------------
+
+    def run(self, duration=None):
+        """Run the control loop until Ctrl+C, OPTIONS, or `duration` seconds."""
+        self.running = True
+        started = time.monotonic()
+        next_tick = started
+
+        self._print_banner()
+
+        try:
+            while self.running:
+                now = time.monotonic()
+                if duration is not None and now - started >= duration:
+                    break
+
+                self.step()
+
+                # Fixed-rate scheduling against an absolute deadline, so a
+                # slow tick doesn't permanently shift the whole cadence.
+                next_tick += CONTROL_DT
+                sleep_for = next_tick - time.monotonic()
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+                else:
+                    # Fell behind; resync rather than spiral.
+                    next_tick = time.monotonic()
+
+                if self.verbose:
+                    self._maybe_report()
+        except KeyboardInterrupt:
+            print("\ninterrupted")
+        finally:
+            self.running = False
+
+    def sit_and_stop(self):
+        """Lower the robot gently, then leave the servos holding a sane pose."""
+        if self.driver is None:
+            return
+        self._say("sitting down before shutdown")
+        self.gait.set_command(0.0, 0.0)
+        self.gait.set_stand(False)
+        # ~1.5s of ticks is enough for the height blend to converge.
+        for _ in range(int(1.5 * CONTROL_HZ)):
+            foot_targets = self.gait.update(dt=CONTROL_DT)
+            self.driver.command(self.joint_angles(foot_targets))
+            time.sleep(CONTROL_DT)
+
+    # -- output ------------------------------------------------------------
+
+    def _print_banner(self):
+        mode = "HARDWARE" if self.driver else "DRY RUN (no servos)"
+        pad = "gamepad" if (self.joystick and self.joystick.connected) else "no gamepad"
+        imu = "IMU on" if self.imu else "IMU off"
+        print(f"\nQBi controller: {mode} | {pad} | {imu} | "
+              f"{CONTROL_HZ:.0f}Hz | gait={self.gait.gait_name}")
+        print("Ctrl+C to stop\n")
+
+    def _maybe_report(self):
+        now = time.monotonic()
+        if now - self._last_report < 0.5:
+            return
+        self._last_report = now
+
+        line = (f"[{self.tick:6d}] {self.gait.gait_name:<5s} "
+                f"{'stand' if self.gait.standing else 'sit  '} "
+                f"h={self.gait.body_height_mm:5.1f}mm "
+                f"stride={self.gait.stride_mm:+6.1f} "
+                f"turn={self.gait.turn_mm:+6.1f}")
+        if self.imu is not None:
+            r, p, y = self.imu.rpy()
+            line += f" | roll={r:+6.1f} pitch={p:+6.1f} yaw={y:+6.1f}"
+        print(line)
+
+    def _say(self, message):
+        if self.verbose:
+            print(f"  -> {message}")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        description="Run the QBi gait controller at 50Hz.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__)
+    p.add_argument("--hardware", action="store_true",
+                   help="drive the real servos (default is a dry run)")
+    p.add_argument("--imu", action="store_true",
+                   help="read the BNO085 and show orientation")
+    p.add_argument("--gait", default="trot", choices=("trot", "walk", "bound"))
+    p.add_argument("--joystick", metavar="PATH", default=None,
+                   help="force a specific /dev/input/eventN")
+    p.add_argument("--no-joystick", action="store_true",
+                   help="skip gamepad detection entirely")
+    p.add_argument("--stride", type=float, default=0.0, metavar="X",
+                   help="open-loop forward speed -1..1 (no gamepad needed)")
+    p.add_argument("--turn", type=float, default=0.0, metavar="X",
+                   help="open-loop turn rate -1..1 (no gamepad needed)")
+    p.add_argument("--stand", action="store_true",
+                   help="start standing instead of sitting")
+    p.add_argument("--stand-height", type=float, default=150.0, metavar="MM",
+                   help="body height when standing (default 150mm)")
+    p.add_argument("--duration", type=float, default=None, metavar="SEC",
+                   help="stop automatically after this long")
+    p.add_argument("--port", default=params.SERIAL_PORT)
+    p.add_argument("--quiet", action="store_true")
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+
+    joystick = None
+    if not args.no_joystick:
+        from .joystick_handler import JoystickHandler
+        joystick = JoystickHandler(device_path=args.joystick,
+                                   verbose=not args.quiet)
+        joystick.start()
+
+    imu = None
+    if args.imu:
+        from qbi_imu.bno085 import BNO085
+        imu = BNO085()
+        if imu.available:
+            imu.start()
+        else:
+            print("IMU unavailable -- continuing without it")
+            imu = None
+
+    driver = None
+    if args.hardware:
+        from qbi_hardware.servo_driver import ServoDriver
+        driver = ServoDriver(port=args.port, verbose=not args.quiet)
+        try:
+            driver.open()
+        except Exception as exc:
+            print(f"Could not open the servo bus on {args.port}: {exc}")
+            print("Fix the connection, or drop --hardware for a dry run.")
+            return 1
+
+    controller = RobotController(driver=driver, joystick=joystick, imu=imu,
+                                 gait=args.gait,
+                                 stand_height=args.stand_height,
+                                 verbose=not args.quiet)
+    controller.manual_stride = args.stride
+    controller.manual_turn = args.turn
+    if args.stand or args.stride or args.turn:
+        controller.gait.set_stand(True)
+
+    # SIGTERM should land the robot the same way Ctrl+C does.
+    signal.signal(signal.SIGTERM, lambda *_: setattr(controller, "running", False))
+
+    try:
+        controller.run(duration=args.duration)
+        controller.sit_and_stop()
+    finally:
+        if joystick:
+            joystick.stop()
+        if imu:
+            imu.stop()
+        if driver:
+            driver.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,204 @@
+# QBi
+
+A 12-DOF quadruped that walks around, finds people, follows them, and barks at
+them. Built on a Raspberry Pi 5.
+
+**Pure Python. No ROS2.** Every module is a plain package you run with
+`python3 -m`. Nothing to build, no workspace to source, no message bus.
+
+## Layout
+
+```
+QBi_Core/
+├── qbi_hardware/       servo bus, IK, robot geometry & calibration
+├── qbi_controller/     gait engine, gamepad, the script that makes it walk
+├── qbi_imu/            BNO085 9-axis IMU
+├── qbi_vision/         camera, person detection, calibration
+├── qbi_behavior/       look-for-person, follow-person
+├── qbi_monitor/        battery watchdog, OLED dashboard
+├── qbi_factory_setup/  one-off servo ID assignment and homing
+└── sounds/             bark and friends
+```
+
+Run everything from the repo root.
+
+## The scripts
+
+| Command | What it does |
+|---|---|
+| `python3 -m qbi_controller.run_controller` | Drive the robot (gamepad or open-loop) |
+| `python3 -m qbi_imu.run_imu` | Stream IMU orientation at a chosen rate |
+| `python3 -m qbi_vision.run_camera_view` | Look at the camera feed |
+| `python3 -m qbi_vision.run_person_detect` | Detect and track people |
+| `python3 -m qbi_vision.calibrate_camera` | Checkerboard lens calibration |
+| `python3 -m qbi_behavior.qbi_looking_for_person` | Turn in place until a person is found |
+| `python3 -m qbi_behavior.qbi_following_person` | Walk toward a detected person |
+| `python3 -m qbi_monitor.run_battery_monitor` | Watch pack voltage |
+
+Every one takes `--help`. Anything that can move the robot **defaults to a dry
+run** and needs `--hardware` to touch a servo.
+
+## Start here
+
+```bash
+# 1. Does the camera work?
+python3 -m qbi_vision.run_camera_view --probe
+
+# 2. Watch the feed (browser, since the Pi is usually headless)
+python3 -m qbi_vision.run_camera_view          # -> http://<pi>:8080/
+
+# 3. Does the gait math hold up?
+python3 qbi_controller/test_gait_engine.py
+
+# 4. Dry-run the gait, no servos
+python3 -m qbi_controller.run_controller --stride 0.5 --duration 5
+
+# 5. For real. Hold the robot off the ground the first time.
+python3 -m qbi_controller.run_controller --hardware
+```
+
+## Controller
+
+```bash
+python3 -m qbi_controller.run_controller --hardware --imu
+python3 -m qbi_controller.run_controller --hardware --stride 0.6 --duration 10
+python3 -m qbi_controller.run_controller --hardware --gait walk
+```
+
+| Gamepad | |
+|---|---|
+| Left stick Y | forward / backward |
+| Right stick X | turn |
+| **✕** | stand / sit |
+| **■** / **▲** / **●** | trot / walk / bound |
+| **OPTIONS** | stop |
+
+Without a gamepad, drive open-loop with `--stride` and `--turn` (both −1..1).
+
+**Gaits.** `trot` moves diagonal pairs together — fast and the default.
+`walk` is a 4-beat sequence with three feet down at all times — slow but
+stable, and what the search behavior uses. `bound` moves the front pair then
+the rear pair — fastest, least stable.
+
+The loop is a hard 50 Hz: gamepad → gait engine → IK → servo bus.
+
+## Vision
+
+```bash
+python3 -m qbi_vision.run_person_detect              # browser at :8080
+python3 -m qbi_vision.run_person_detect --headless   # console only
+python3 -m qbi_vision.run_person_detect --imgsz 320 --threads 2
+```
+
+Detection is capped to 2 threads by default so the gait loop keeps two cores.
+Letting torch take all four makes the servo bus stutter, which looks like a
+gait bug and isn't one.
+
+Two numbers come out of the vision stack:
+
+- **bearing** — horizontal angle to the person, radians, + to the right.
+  Trustworthy; it's a pixel offset through the focal length.
+- **closeness** — bbox height as a fraction of frame height, 0..1. A *proxy*,
+  deliberately not converted to metres: that would assume a known person
+  height and break the moment someone crouches or is cropped by the frame.
+
+### Calibration
+
+Until you calibrate, intrinsics are estimated from the Camera Module 3 Wide's
+102° diagonal FOV (≈94° horizontal). Fine for steering, not for anything
+metric.
+
+```bash
+python3 -m qbi_vision.calibrate_camera --auto   # then browse to :8080
+python3 -m qbi_vision.calibrate_camera --review
+```
+
+## IMU
+
+```bash
+python3 -m qbi_imu.run_imu                        # 50Hz, matching the gait loop
+python3 -m qbi_imu.run_imu --rate 10 --raw
+python3 -m qbi_imu.run_imu --format csv --out imu.csv --duration 30
+```
+
+BNO085 on the Pi's SDA/SCL pins, I²C address 0x4b (falls back to 0x4a).
+Confirm with `i2cdetect -y 1`.
+
+## Behaviors
+
+```bash
+# Turn in place until someone is found, then exit 0
+python3 -m qbi_behavior.qbi_looking_for_person --hardware
+
+# Walk toward whoever is in view, bark on arrival
+python3 -m qbi_behavior.qbi_following_person --hardware --bark
+
+# Search, then follow
+python3 -m qbi_behavior.qbi_following_person --hardware --search-first --bark
+
+# Watch what it sees while it does it
+python3 -m qbi_behavior.qbi_following_person --hardware --stream
+```
+
+Because there's no message bus, a behavior is one process that owns the
+camera, the gait engine, and the servo bus. Detection runs on its own thread
+at ~8 Hz while the gait loop keeps ticking at 50 Hz — the gait never blocks
+on inference.
+
+## Hardware notes
+
+- **Servos** — 12× FeeTech STS3215 on `/dev/ttyUSB0` at 1 Mbaud. IDs are
+  `11,12,13, 21,22,23, 31,32,33, 41,42,43` (leg × joint), *not* 1–12.
+- **Camera** — Arducam Camera Module 3 Wide on **CAM1**. Needs
+  `dtoverlay=imx708,cam1` in `/boot/firmware/config.txt`. Check with
+  `python3 -m qbi_vision.run_camera_view --probe`.
+- **Camera is mounted upside-down**, so frames are rotated 180° by default.
+  `--rotate 0` if you remount it.
+- **IMU** — BNO085 on I²C bus 1.
+- **Battery** — 2S LiPo, 7.4 V nominal. No dedicated sense line yet, so the
+  monitor reads the servos' supply voltage as a proxy.
+
+All calibration and geometry lives in
+[qbi_hardware/qbi_robot_parameters.py](qbi_hardware/qbi_robot_parameters.py).
+That file is the single source of truth — don't hardcode joint limits,
+offsets, or link lengths anywhere else.
+
+## Safety
+
+- Everything that moves defaults to a dry run.
+- `ServoDriver` clamps every commanded angle to the per-joint safe range from
+  `qbi_robot_parameters.py` before it reaches a servo.
+- `test_gait_engine.py` checks all gaits × speeds × heights against those same
+  ranges, so a gait change can't quietly start driving joints into hardstops.
+- Closing the driver torque-disables the servos. **The robot goes limp** —
+  catch it, or let it sit down first.
+- First hardware run of anything new: hold the robot off the ground.
+
+## Dependencies
+
+```bash
+# Control + IMU
+pip3 install --break-system-packages evdev adafruit-circuitpython-bno08x
+
+# Vision
+pip3 install --break-system-packages ultralytics
+sudo apt install v4l-utils            # for the --probe diagnostic
+```
+
+Use the **system** OpenCV, not the pip wheel — only the system build has
+GStreamer, which the camera pipeline needs. Check with:
+
+```bash
+python3 -c "import cv2; print([l for l in cv2.getBuildInformation().split(chr(10)) if 'GStreamer' in l])"
+```
+
+## Tests
+
+```bash
+python3 qbi_controller/test_gait_engine.py              # gait math + safe ranges
+python3 qbi_hardware/dev_test_scripts/test_ik_math.py   # IK invariants
+```
+
+Both are hardware-free. The bench scripts in
+[qbi_hardware/dev_test_scripts/](qbi_hardware/dev_test_scripts/) do need a
+robot attached.
