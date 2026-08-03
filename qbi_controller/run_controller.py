@@ -234,6 +234,12 @@ def main(argv=None):
         except Exception as exc:
             print(f"Could not open the servo bus on {args.port}: {exc}")
             print("Fix the connection, or drop --hardware for a dry run.")
+            # Bailing out here still has to shut down whatever already
+            # started, or the joystick and IMU threads outlive the failure.
+            if joystick:
+                joystick.stop()
+            if imu:
+                imu.stop()
             return 1
 
     controller = RobotController(driver=driver, joystick=joystick, imu=imu,

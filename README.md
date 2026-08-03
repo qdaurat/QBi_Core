@@ -94,6 +94,18 @@ Detection is capped to 2 threads by default so the gait loop keeps two cores.
 Letting torch take all four makes the servo bus stutter, which looks like a
 gait bug and isn't one.
 
+Measured on this Pi 5 (YOLOv8n, 320 px, 2 threads), with detection and the
+gait loop running **at the same time**:
+
+| | |
+|---|---|
+| camera capture | 29.7 fps |
+| inference | ~110 ms/frame (≈9 fps ceiling) |
+| control loop under that load | 50.00 Hz, **0 missed deadlines** over 400 ticks |
+
+So detection is the bottleneck for *seeing*, and it costs the gait loop
+nothing. Don't raise `--threads` above 2 without re-measuring that last row.
+
 Two numbers come out of the vision stack:
 
 - **bearing** — horizontal angle to the person, radians, + to the right.
@@ -180,16 +192,32 @@ offsets, or link lengths anywhere else.
 # Control + IMU
 pip3 install --break-system-packages evdev adafruit-circuitpython-bno08x
 
-# Vision
+# Vision -- CPU torch FIRST, or pip pulls ~1.1GB of useless NVIDIA CUDA wheels
+pip3 install --break-system-packages --index-url https://download.pytorch.org/whl/cpu \
+    torch torchvision
 pip3 install --break-system-packages ultralytics
+pip3 uninstall -y --break-system-packages opencv-python numpy   # see below
+
 sudo apt install v4l-utils            # for the --probe diagnostic
 ```
 
-Use the **system** OpenCV, not the pip wheel — only the system build has
-GStreamer, which the camera pipeline needs. Check with:
+**Two traps worth knowing about**, both of which silently break the camera:
+
+1. Installing `ultralytics` pulls `opencv-python` from pip, which is built
+   **without GStreamer** and shadows the system build. The camera pipeline
+   then fails with no obvious cause. Uninstall it — the system OpenCV
+   (`python3-opencv`, 4.6.0) is the one you want.
+2. It also pulls `numpy` 2.x, which the system OpenCV can't import against
+   (it was compiled for 1.x). Uninstall that too and let the system's
+   1.26.4 serve everything; torch 2.13 and ultralytics 8.4 are both fine
+   on it.
+
+Verify both at once:
 
 ```bash
-python3 -c "import cv2; print([l for l in cv2.getBuildInformation().split(chr(10)) if 'GStreamer' in l])"
+python3 -c "import cv2, numpy; print(cv2.__version__, numpy.__version__, \
+[l.strip() for l in cv2.getBuildInformation().split(chr(10)) if 'GStreamer' in l])"
+# want: 4.6.0 1.26.4 ['GStreamer:                   YES (1.24.1)']
 ```
 
 ## Tests

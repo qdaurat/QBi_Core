@@ -132,6 +132,35 @@ QBi_Core/
   they expose `.available` instead, so the rest of the stack stays runnable
   on a half-built robot.
 
+## Python environment — fragile, read before touching
+Vision deps are installed to `~/.local` via `pip --break-system-packages`,
+**deliberately layered on top of the system OpenCV and numpy**:
+
+- **System OpenCV 4.6.0** (`python3-opencv`) is the only build with
+  GStreamer, which the camera pipeline requires. `pip install ultralytics`
+  pulls `opencv-python` (GStreamer: NO), which shadows it and breaks the
+  camera with no obvious error. If that happens:
+  `pip3 uninstall -y --break-system-packages opencv-python`.
+- **System numpy 1.26.4** must stay. Ultralytics pulls numpy 2.x, which the
+  system OpenCV cannot import against (compiled for 1.x). torch 2.13.0+cpu
+  and ultralytics 8.4 both work fine on 1.26.
+- **torch must be the CPU build.** Plain `pip install ultralytics` resolves
+  to the CUDA variant and downloads ~1.1GB of NVIDIA wheels that are useless
+  on a Pi and nearly fill the SD card. Install from
+  `--index-url https://download.pytorch.org/whl/cpu` first.
+
+Sanity check after any pip operation:
+```
+python3 -c "import cv2, numpy; print(cv2.__version__, numpy.__version__)"
+# want 4.6.0 1.26.4, and GStreamer YES in cv2.getBuildInformation()
+```
+
+## Measured performance (Pi 5, YOLOv8n @ 320px, 2 threads)
+With detection and the gait loop running **concurrently**: camera 29.7 fps,
+inference ~110ms/frame (~9 fps ceiling), control loop 50.00Hz with **0 missed
+deadlines over 400 ticks**. The 2-thread cap is what buys that — re-measure
+the control loop before raising it.
+
 ## Known issues / gaps
 - **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°
   horizontal from the 102° diagonal spec). Run `calibrate_camera` before
