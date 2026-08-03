@@ -32,12 +32,18 @@ ENCODINGS_TABLE = table.STS_SMS_SERIES_ENCODINGS_TABLE
 # (Present_Current) in one bus transaction -- addr 64/67/68 aren't named
 # registers in table.py and get read incidentally as part of the span, then
 # ignored.
+# Read as one contiguous block, so the span between the first and last entry
+# is fetched whether or not we name every register in it. "Status" (addr 65)
+# already sits inside that span -- naming it here decodes the servo's own
+# fault flags (overload/overcurrent/overtemperature/...) at zero extra bus
+# cost. qbi_monitor depends on it.
 STATE_FIELDS = [
     "Present_Position",
     "Present_Velocity",
     "Present_Load",
     "Present_Voltage",
     "Present_Temperature",
+    "Status",
     "Present_Current",
 ]
 
@@ -50,6 +56,14 @@ class ServoState:
     voltage: float
     temperature: int
     current: int = 0
+    # Raw fault byte from the servo's Status register. Decode with
+    # describe_hardware_error(); 0 means healthy.
+    status: int = 0
+
+    @property
+    def faults(self):
+        """Human-readable fault names, empty when healthy."""
+        return describe_hardware_error(self.status)
 
 
 class FeetechQBi:
@@ -204,6 +218,7 @@ class FeetechQBi:
             voltage=values["Present_Voltage"] / 10.0,
             temperature=values["Present_Temperature"],
             current=values["Present_Current"],
+            status=values["Status"],
         )
 
     # ------------------------------------------------------------------

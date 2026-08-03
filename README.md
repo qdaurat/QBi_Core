@@ -33,7 +33,8 @@ Run everything from the repo root.
 | `python3 -m qbi_vision.calibrate_camera` | Checkerboard lens calibration |
 | `python3 -m qbi_behavior.qbi_looking_for_person` | Turn in place until a person is found |
 | `python3 -m qbi_behavior.qbi_following_person` | Walk toward a detected person |
-| `python3 -m qbi_monitor.run_battery_monitor` | Watch pack voltage |
+| `python3 -m qbi_monitor.check_battery` | Ping the battery |
+| `python3 -m qbi_monitor.run_preflight` | Check every subsystem before a run |
 
 Every one takes `--help`. Anything that can move the robot **defaults to a dry
 run** and needs `--hardware` to touch a servo.
@@ -128,6 +129,7 @@ python3 -m qbi_vision.calibrate_camera --review
 ## IMU
 
 ```bash
+python3 -m qbi_imu.run_imu --level                # calibrate "level" -- do this first
 python3 -m qbi_imu.run_imu                        # 50Hz, matching the gait loop
 python3 -m qbi_imu.run_imu --rate 10 --raw
 python3 -m qbi_imu.run_imu --format csv --out imu.csv --duration 30
@@ -135,6 +137,13 @@ python3 -m qbi_imu.run_imu --format csv --out imu.csv --duration 30
 
 BNO085 on the Pi's SDA/SCL pins, I²C address 0x4b (falls back to 0x4a).
 Confirm with `i2cdetect -y 1`.
+
+⚠️ **Run `--level` once, with the robot standing flat**, before trusting fall
+detection. The sensor is never mounted perfectly square to the chassis — on
+the bench this board reads **79° from vertical** while sitting flat, which
+the fall detector would call a permanent tip-over. `--level` records the
+offsets to `qbi_imu/imu_mounting.json` (gitignored — it's per-mounting).
+Redo it whenever the IMU is remounted.
 
 ## Behaviors
 
@@ -175,7 +184,51 @@ All calibration and geometry lives in
 That file is the single source of truth — don't hardcode joint limits,
 offsets, or link lengths anywhere else.
 
-## Safety
+## Safety monitor
+
+Any run with `--hardware` brings up the IMU and a safety supervisor. **On any
+fault it kills servo torque immediately** — no crouch, no controlled descent.
+The robot drops where it stands so you can pick it up. It says what happened
+over the speaker, waits 60 seconds, and restarts.
+
+Watched: falls and tip-overs, being picked up, impacts, getting stuck, servo
+overheating, servo fault flags, dead servos on the bus, and battery level.
+
+**Restarting is guarded.** Re-enabling torque snaps 12 servos toward their
+last goal, so the retry waits until the robot is *upright*, *still* (nobody
+holding it), and *cool* — and then re-enables at the servos' measured
+positions rather than the stale goal, so nothing lurches. It gives up after
+3 attempts rather than cycling all night under the sofa.
+
+| Battery | What happens |
+|---|---|
+| ≤ 20 % | says "battery low", keeps running |
+| ≤ 10 % | says "battery critical, charge now", kills torque, **exits** |
+
+A flat pack is the one fault that **never** auto-retries — waking up every
+60 seconds to brown out again would drag a 2S LiPo below 6.0 V and damage
+the cells. Checked every 3 minutes, and every threshold must hold across
+several reads so voltage sag during a hard trot can't fake it.
+
+Override with `--no-safety`, `--retry-after`, `--max-retries`.
+
+### Voice alerts
+
+```bash
+sudo apt install libttspico-utils            # one-time
+python3 -m qbi_monitor.make_voice_lines      # generates sounds/voice/*.wav
+python3 -m qbi_monitor.check_battery --test-audio
+```
+
+Speech is generated **once, offline** — nothing runs a TTS engine during a
+fault. Drop your own recording at `sounds/voice/<name>.wav` (or `.mp3`) to
+override any line; `make_voice_lines --list` shows the names. Without audio
+the alerts just print, and nothing breaks.
+
+Playback finds the USB speaker **by name**, because ALSA's default on this Pi
+is HDMI — which is where the bark was silently going before.
+
+### Other safety properties
 
 - Everything that moves defaults to a dry run.
 - `ServoDriver` clamps every commanded angle to the per-joint safe range from
@@ -223,11 +276,12 @@ python3 -c "import cv2, numpy; print(cv2.__version__, numpy.__version__, \
 ## Tests
 
 ```bash
+python3 qbi_monitor/test_monitor.py                     # safety: falls, faults, battery
 python3 qbi_controller/test_gait_engine.py              # gait math + safe ranges
 python3 qbi_behavior/test_behaviors.py                  # steering / search logic
 python3 qbi_hardware/dev_test_scripts/test_ik_math.py   # IK invariants
 ```
 
-All three are hardware-free — no servos, no camera. The bench scripts in
+69 tests, all hardware-free — no servos, no camera, no IMU. The bench scripts in
 [qbi_hardware/dev_test_scripts/](qbi_hardware/dev_test_scripts/) do need a
 robot attached.

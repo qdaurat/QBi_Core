@@ -9,13 +9,23 @@ through a lock, so a 50Hz control loop can read orientation without ever
 blocking on the I2C transaction.
 """
 
+import json
 import math
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 DEFAULT_ADDRESS = 0x4B
 FALLBACK_ADDRESS = 0x4A
+
+# Where the "this is level" reference lives. The sensor is never mounted
+# perfectly square to the chassis, so raw roll/pitch is the board's attitude,
+# not the robot's -- on the bench this reads ~79 degrees from vertical with
+# the robot sitting flat. Everything that cares about being upright (fall
+# detection above all) needs the corrected value, so the offsets are stored
+# here and applied on every sample.
+CALIBRATION_PATH = Path(__file__).resolve().parent / "imu_mounting.json"
 
 
 @dataclass
@@ -70,6 +80,11 @@ class BNO085:
         # Yaw drifts on a 9-DOF fusion without a magnetometer lock; this
         # offset lets callers define "forward is zero" at a known moment.
         self._yaw_offset = 0.0
+        # Mounting offsets: what the sensor reads when the robot is level.
+        self._roll_offset = 0.0
+        self._pitch_offset = 0.0
+        self.calibrated = False
+        self.load_mounting()
 
         self._connect()
 
@@ -185,11 +200,22 @@ class BNO085:
             accel=accel,
             gyro=gyro,
             quaternion=quat,
-            roll=roll,
-            pitch=pitch,
+            # Reported relative to the mounting reference, so "level robot"
+            # reads 0 regardless of how the board is bolted down.
+            roll=_wrap_deg(roll - self._roll_offset),
+            pitch=_wrap_deg(pitch - self._pitch_offset),
             yaw=_wrap_deg(yaw - self._yaw_offset),
             timestamp=time.monotonic(),
         )
+
+    def read_raw(self):
+        """Uncorrected sensor attitude, ignoring the mounting offsets.
+
+        Only for the calibration routine itself -- everything else wants
+        read_once()/sample().
+        """
+        roll, pitch, yaw = quaternion_to_euler(*self._sensor.quaternion)
+        return roll, pitch, yaw
 
     # -- reading out -------------------------------------------------------
 
@@ -207,6 +233,65 @@ class BNO085:
         """Define the current heading as yaw = 0."""
         s = self.sample()
         self._yaw_offset = _wrap_deg(self._yaw_offset + s.yaw)
+
+    # -- mounting calibration ---------------------------------------------
+
+    def zero_attitude(self, samples=50, settle_s=0.5):
+        """Record the CURRENT attitude as level. Run with the robot standing
+        flat on a level floor.
+
+        Without this, "upright" means the sensor board is square to gravity,
+        which it never is -- so fall detection would either fire constantly
+        or never fire at all. Averages several samples to beat the noise.
+
+        Returns (roll_offset, pitch_offset) in degrees.
+        """
+        if not self.available:
+            return None
+
+        time.sleep(settle_s)
+        rolls, pitches = [], []
+        for _ in range(samples):
+            try:
+                roll, pitch, _ = self.read_raw()
+                rolls.append(roll)
+                pitches.append(pitch)
+            except Exception:
+                pass
+            time.sleep(0.01)
+
+        if not rolls:
+            return None
+
+        self._roll_offset = _mean_angle(rolls)
+        self._pitch_offset = _mean_angle(pitches)
+        self.calibrated = True
+        return self._roll_offset, self._pitch_offset
+
+    def save_mounting(self, path=CALIBRATION_PATH):
+        """Persist the level reference so it survives a restart."""
+        payload = {
+            "roll_offset_deg": round(self._roll_offset, 4),
+            "pitch_offset_deg": round(self._pitch_offset, 4),
+            "calibrated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        Path(path).write_text(json.dumps(payload, indent=2) + "\n")
+        return payload
+
+    def load_mounting(self, path=CALIBRATION_PATH):
+        """Load a saved level reference. Silently does nothing if absent."""
+        try:
+            data = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            return False
+        self._roll_offset = float(data.get("roll_offset_deg", 0.0))
+        self._pitch_offset = float(data.get("pitch_offset_deg", 0.0))
+        self.calibrated = bool(data.get("calibrated_at"))
+        return self.calibrated
+
+    @property
+    def mounting_offsets(self):
+        return self._roll_offset, self._pitch_offset
 
     @property
     def stats(self):
@@ -230,3 +315,10 @@ def quaternion_to_euler(i, j, k, real):
 def _wrap_deg(angle):
     """Fold an angle into (-180, 180]."""
     return (angle + 180.0) % 360.0 - 180.0
+
+
+def _mean_angle(degrees):
+    """Circular mean, so averaging near +/-180 doesn't land on 0."""
+    x = sum(math.cos(math.radians(d)) for d in degrees)
+    y = sum(math.sin(math.radians(d)) for d in degrees)
+    return math.degrees(math.atan2(y, x))

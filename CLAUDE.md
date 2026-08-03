@@ -31,8 +31,14 @@ camera, a gait engine, and the servo bus.
   Requires `dtoverlay=imx708,cam1` in `/boot/firmware/config.txt` (already
   applied). Mounted upside-down, so frames are rotated 180 by default.
 - **IMU**: BNO085 9-axis on the Pi's SDA/SCL header pins, I2C bus 1,
-  address 0x4b (falls back to 0x4a). Installed and working.
-- **Audio out**: USB speaker, played via `mpg123`.
+  address 0x4b (falls back to 0x4a). Installed and working. **Needs
+  `qbi_imu.run_imu --level` run once with the robot standing flat** -- the
+  board is not square to the chassis (bench measurement: 79 degrees off), so
+  fall detection is nonsense until the mounting offsets are recorded.
+- **Audio out**: USB speaker, ALSA **card 2** (`UACDemoV1.0`). Cards 0/1 are
+  HDMI and there is no `~/.asoundrc`, so anything played without an explicit
+  device goes to HDMI -- always resolve the card by name via
+  `qbi_monitor.voice`.
 - **Custom PCB**: user will provide a KiCad project later, for power
   delivery and fusing. The IMU is already wired to the header in the
   meantime.
@@ -45,7 +51,7 @@ QBi_Core/
 ├── qbi_imu/            BNO085 driver + run_imu.py
 ├── qbi_vision/         camera, detection, tracking, calibration
 ├── qbi_behavior/       looking-for-person, following-person
-├── qbi_monitor/        battery watchdog, OLED dashboard
+├── qbi_monitor/        safety supervision, battery, voice alerts
 ├── qbi_factory_setup/  one-off servo ID assignment / homing
 ├── sounds/             dog-bark.mp3 (used) + spares
 └── yolov8n.pt          stock YOLOv8-nano weights, committed
@@ -106,6 +112,40 @@ QBi_Core/
   `cv2.imshow` usually has nowhere to draw.
 - `calibrate_camera.py` — checkerboard calibration with coverage tracking.
 
+### `qbi_monitor` — safety supervision
+Composed into the controller in-process (no daemon, no IPC) and called once
+per tick. Detectors are pure logic fed plain numbers, so the whole system is
+testable without throwing the robot on the floor.
+
+- `safety.py` — `SafetyMonitor` + the fault state machine. **Policy: any
+  fault kills torque immediately** (no crouch, no controlled descent),
+  announces over the speaker, waits 60s, retries. Retry is *guarded* on
+  upright + still + cool, and capped at 3 attempts. `_resume_after_fault()`
+  in run_controller re-enables at the servos' MEASURED positions, never the
+  stale goal, so nothing snaps.
+- `battery.py` — 3-minute polling, warn at 20%, **terminal halt at 10%**.
+  Battery-critical is the one fault that never retries: waking every 60s to
+  brown out again would drag the 2S pack below 6.0V. Thresholds require
+  several consecutive reads because voltage sags under load.
+- `fall_detector.py` — total tilt from vertical (`acos(cos roll·cos pitch)`,
+  not roll/pitch separately), free-fall, impact. Every transition is
+  debounced; a bound gait spikes tilt and must not trip it.
+  `StillnessDetector` gates recovery on "nobody is holding the robot."
+- `stuck_detector.py` — fuses servo overload flags (authoritative, fast) with
+  commanded-vs-actual yaw and body motion (slower to confirm).
+- `servo_health.py` — temperature (from each servo's own
+  `Max_Temperature_Limit`), fault flags, and bus dropouts. The last one
+  matters: `poll_one()` swallows read errors, so a loose connector otherwise
+  just makes one leg quietly stop moving.
+- `voice.py` — finds the USB speaker **by name** in `/proc/asound/cards`.
+  ALSA's default here is HDMI, which is where the bark was silently going.
+  Playback is fire-and-forget; `say_and_wait()` only for terminal messages.
+- `make_voice_lines.py` — offline pico2wave generation into `sounds/voice/`
+  (gitignored). Nothing runs TTS at runtime.
+- `run_preflight.py` / `check_battery.py` — standalone diagnostics.
+- `test_monitor.py` — 31 tests. The load-bearing ones: battery-critical never
+  retries, retry blocked while fallen/held/hot, retries are finite.
+
 ### `qbi_behavior`
 - `vision_source.py` — runs camera+detector+tracker on a background thread at
   ~8Hz so the 50Hz gait loop never blocks on 100ms+ inference.
@@ -128,6 +168,9 @@ QBi_Core/
   live at module top level with an `argparse` CLI and a `main(argv=None)`.
 - **Anything that can move the robot defaults to a dry run**; `--hardware`
   is opt-in. Preserve this.
+- **`--hardware` also brings up the IMU and the safety monitor.** That is
+  deliberate -- fall detection needs the IMU, so any run that can move the
+  robot gets it. `--no-imu` / `--no-safety` opt out.
 - Drivers that talk to absent hardware **do not raise on construction** —
   they expose `.available` instead, so the rest of the stack stays runnable
   on a half-built robot.
@@ -180,11 +223,14 @@ the control loop before raising it.
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK/behavior change lands, run the three hardware-free
-  suites — all fast, none need a robot or camera:
+- Before any gait/IK/behavior/safety change lands, run the four hardware-free
+  suites (69 tests) — all fast, none need a robot, camera, or IMU:
+  `python3 qbi_monitor/test_monitor.py`,
   `python3 qbi_controller/test_gait_engine.py`,
   `python3 qbi_behavior/test_behaviors.py`,
   `python3 qbi_hardware/dev_test_scripts/test_ik_math.py`.
+- `python3 -m qbi_monitor.run_preflight` checks every subsystem against real
+  hardware and says which one is broken.
 - First hardware run of anything new: hold the robot off the ground.
 - Closing `ServoDriver` torque-disables all servos — the robot **drops**.
   `RobotController.sit_and_stop()` lowers it first.

@@ -41,6 +41,10 @@ def build_parser():
                    help="stop after this many seconds")
     p.add_argument("--zero-yaw", action="store_true",
                    help="treat the starting heading as yaw = 0")
+    p.add_argument("--level", action="store_true",
+                   help="record the CURRENT attitude as level and save it. "
+                        "Run once with the robot standing flat -- fall "
+                        "detection is meaningless until you do.")
     return p
 
 
@@ -60,9 +64,19 @@ def main(argv=None):
     imu.start()
     # The sensor needs a moment before the fusion report is meaningful.
     time.sleep(0.2)
+
+    if args.level:
+        return _calibrate_level(imu)
+
     if args.zero_yaw:
         imu.zero_yaw()
         print("yaw zeroed at current heading")
+
+    if not imu.calibrated:
+        print("NOTE: no level reference saved. Roll/pitch are the sensor "
+              "board's attitude, not the robot's.\n"
+              "      Stand the robot flat and run:  "
+              "python3 -m qbi_imu.run_imu --level\n")
 
     stop = {"now": False}
     signal.signal(signal.SIGINT, lambda *_: stop.__setitem__("now", True))
@@ -113,6 +127,30 @@ def main(argv=None):
         stats = imu.stats
         print(f"IMU: {stats['samples']} reads, {stats['errors']} errors")
 
+    return 0
+
+
+def _calibrate_level(imu):
+    """Capture the current attitude as the robot's level reference."""
+    print("\nRecording level reference.")
+    print("The robot must be standing FLAT on a level surface right now.\n")
+
+    before = imu.read_raw()
+    print(f"  raw sensor attitude: roll {before[0]:+.2f}  pitch {before[1]:+.2f}")
+
+    offsets = imu.zero_attitude()
+    if offsets is None:
+        print("  failed to read the sensor")
+        imu.stop()
+        return 1
+
+    payload = imu.save_mounting()
+    imu.stop()
+
+    print(f"  saved offsets:       roll {offsets[0]:+.2f}  pitch {offsets[1]:+.2f}")
+    print(f"  written to {imu.CALIBRATION_PATH if hasattr(imu, 'CALIBRATION_PATH') else 'qbi_imu/imu_mounting.json'}")
+    print(f"  at {payload['calibrated_at']}")
+    print("\nThe robot now reads ~0 tilt when level, so fall detection works.")
     return 0
 
 

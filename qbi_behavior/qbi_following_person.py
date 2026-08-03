@@ -14,18 +14,15 @@ Ctrl+C to stop.
 """
 
 import argparse
-import shutil
-import subprocess
 import sys
 import time
-from pathlib import Path
 
 from qbi_controller.run_controller import RobotController, CONTROL_DT
+from qbi_monitor.voice import Voice
 from qbi_vision.camera import CameraError
 from .vision_source import VisionSource
 
 MAX_BEARING_AGE_S = 1.0
-BARK_SOUND = Path(__file__).resolve().parent.parent / "sounds" / "dog-bark.mp3"
 
 
 class FollowingPerson:
@@ -33,9 +30,12 @@ class FollowingPerson:
 
     def __init__(self, controller, vision, target_closeness=0.55,
                  turn_gain=1.6, stride_gain=2.5, max_stride=0.7,
-                 lost_grace_s=2.0, bark=False, verbose=True):
+                 lost_grace_s=2.0, bark=False, voice=None, verbose=True):
         self.controller = controller
         self.vision = vision
+        # Shared with the safety monitor so the bark reaches the USB speaker
+        # rather than HDMI, which is where ALSA's default sends it.
+        self.voice = voice
 
         # Stop when the person's bbox height reaches this fraction of the
         # frame. Higher = the robot comes closer before stopping.
@@ -135,13 +135,14 @@ class FollowingPerson:
         return 0.0, 0.0
 
     def _maybe_bark(self):
-        if not self.bark:
+        if not self.bark or self.voice is None:
             return
         now = time.monotonic()
         if now - self._last_bark < self.bark_cooldown_s:
             return
         self._last_bark = now
-        play_bark()
+        if self.voice.bark():
+            print("  -> woof")
 
     def _set_state(self, state):
         if state != self.state:
@@ -169,26 +170,6 @@ class FollowingPerson:
               f"turn {self.controller.manual_turn:+.2f}")
 
 
-def play_bark(path=BARK_SOUND):
-    """Fire off the bark sound without blocking the control loop."""
-    if not Path(path).exists():
-        print(f"  (no bark: {path} missing)")
-        return
-    player = shutil.which("mpg123") or shutil.which("ffplay")
-    if not player:
-        print("  (no bark: install mpg123)")
-        return
-    args = ([player, "-q", str(path)] if player.endswith("mpg123")
-            else [player, "-nodisp", "-autoexit", "-loglevel", "quiet", str(path)])
-    try:
-        subprocess.Popen(args, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL,
-                         start_new_session=True)
-        print("  -> woof")
-    except Exception as exc:
-        print(f"  (bark failed: {exc})")
-
-
 def _clamp(value, lo, hi):
     return max(lo, min(hi, value))
 
@@ -211,6 +192,8 @@ def build_parser():
                    help="run the looking-for-person search before following")
     p.add_argument("--bark", action="store_true",
                    help="play the bark sound on arrival")
+    p.add_argument("--no-safety", action="store_true",
+                   help="disable the safety monitor (not recommended)")
     p.add_argument("--rate", type=float, default=8.0, metavar="HZ",
                    help="detection rate (default 8)")
     p.add_argument("--duration", type=float, default=None, metavar="SEC")
@@ -243,9 +226,14 @@ def main(argv=None):
         server.start()
         print(f"watch at http://0.0.0.0:{args.port}/")
 
-    driver = None
+    voice = Voice(verbose=not args.quiet)
+
+    driver = imu = monitor = None
     if args.hardware:
         from qbi_hardware.servo_driver import ServoDriver
+        from qbi_imu.bno085 import BNO085
+        from qbi_monitor.safety import SafetyMonitor
+
         driver = ServoDriver(verbose=not args.quiet)
         try:
             driver.open()
@@ -254,14 +242,33 @@ def main(argv=None):
             vision.stop()
             return 1
 
-    controller = RobotController(driver=driver, joystick=None, verbose=False)
+        # Same rule as run_controller: real servos means the IMU and the
+        # safety monitor come up with them.
+        imu = BNO085(verbose=not args.quiet)
+        if imu.available:
+            imu.start()
+        else:
+            print("IMU unavailable -- continuing WITHOUT fall detection")
+            imu = None
+
+        if not args.no_safety:
+            monitor = SafetyMonitor(driver=driver, imu=imu, voice=voice,
+                                    verbose=not args.quiet)
+            if not monitor.start():
+                print("Refusing to start -- see the fault above.")
+                vision.stop()
+                driver.close()
+                return 2
+
+    controller = RobotController(driver=driver, joystick=None, imu=imu,
+                                 monitor=monitor, verbose=False)
 
     behavior = FollowingPerson(controller, vision,
                                target_closeness=args.closeness,
                                turn_gain=args.turn_gain,
                                stride_gain=args.stride_gain,
                                max_stride=args.max_stride,
-                               bark=args.bark,
+                               bark=args.bark, voice=voice,
                                verbose=not args.quiet)
     try:
         if args.search_first:
@@ -281,9 +288,11 @@ def main(argv=None):
         vision.stop()
         if server:
             server.stop()
+        if imu:
+            imu.stop()
         if driver:
-            driver.close()
-    return 0
+            driver.close(relax=not controller.relaxed)
+    return 2 if controller.halted else 0
 
 
 def _pump_stream(behavior, server, duration):

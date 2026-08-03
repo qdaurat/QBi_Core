@@ -156,6 +156,8 @@ def build_parser():
     p.add_argument("--stream", action="store_true",
                    help="serve the annotated feed at :8080")
     p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--no-safety", action="store_true",
+                   help="disable the safety monitor (not recommended)")
     p.add_argument("--quiet", action="store_true")
     return p
 
@@ -182,9 +184,12 @@ def main(argv=None):
         server.start()
         print(f"watch at http://0.0.0.0:{args.port}/")
 
-    driver = None
+    driver = imu = monitor = None
     if args.hardware:
         from qbi_hardware.servo_driver import ServoDriver
+        from qbi_imu.bno085 import BNO085
+        from qbi_monitor.safety import SafetyMonitor
+
         driver = ServoDriver(verbose=not args.quiet)
         try:
             driver.open()
@@ -193,8 +198,25 @@ def main(argv=None):
             vision.stop()
             return 1
 
-    controller = RobotController(driver=driver, joystick=None,
-                                 verbose=False)
+        # Real servos means the IMU and safety monitor come up too.
+        imu = BNO085(verbose=not args.quiet)
+        if imu.available:
+            imu.start()
+        else:
+            print("IMU unavailable -- continuing WITHOUT fall detection")
+            imu = None
+
+        if not args.no_safety:
+            monitor = SafetyMonitor(driver=driver, imu=imu,
+                                    verbose=not args.quiet)
+            if not monitor.start():
+                print("Refusing to start -- see the fault above.")
+                vision.stop()
+                driver.close()
+                return 2
+
+    controller = RobotController(driver=driver, joystick=None, imu=imu,
+                                 monitor=monitor, verbose=False)
     behavior = LookingForPerson(controller, vision,
                                 turn_rate=args.turn_rate,
                                 sweep_seconds=args.sweep,
@@ -210,8 +232,10 @@ def main(argv=None):
         vision.stop()
         if server:
             server.stop()
+        if imu:
+            imu.stop()
         if driver:
-            driver.close()
+            driver.close(relax=not controller.relaxed)
 
     if behavior.found:
         print("\nFound someone.")

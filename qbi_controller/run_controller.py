@@ -31,11 +31,12 @@ CONTROL_DT = 1.0 / CONTROL_HZ
 class RobotController:
     """Ties gamepad + gait engine + IK + servo bus into one 50Hz loop."""
 
-    def __init__(self, driver=None, joystick=None, imu=None,
+    def __init__(self, driver=None, joystick=None, imu=None, monitor=None,
                  gait="trot", stand_height=150.0, verbose=True):
         self.driver = driver          # None => dry run
         self.joystick = joystick      # None => no gamepad
         self.imu = imu                # None => no IMU
+        self.monitor = monitor        # None => no safety supervision
         self.verbose = verbose
 
         self.ik = QBiKinematics()
@@ -49,6 +50,12 @@ class RobotController:
         self.tick = 0
         self._last_report = 0.0
 
+        # Set when the safety monitor has torque off. While latched, the loop
+        # keeps ticking (so the monitor can decide to retry) but sends nothing
+        # to the bus.
+        self.halted = False
+        self.relaxed = False
+
     # -- one tick ----------------------------------------------------------
 
     def joint_angles(self, foot_targets):
@@ -59,20 +66,83 @@ class RobotController:
         return angles
 
     def step(self, dt=CONTROL_DT):
-        """Advance one control tick. Returns the 12 joint angles commanded."""
+        """Advance one control tick. Returns the 12 joint angles commanded.
+
+        Returns None while the safety monitor has torque off -- nothing is
+        sent to the bus in that state.
+        """
         self._read_input()
 
         foot_targets = self.gait.update(dt=dt)
         angles = self.joint_angles(foot_targets)
 
-        if self.driver is not None:
+        if self.driver is not None and not self.relaxed:
             self.driver.command(angles)
             # One servo per tick keeps the bus fast enough for 50Hz while
-            # still refreshing every joint's state ~4x/second.
-            self.driver.poll_one()
+            # still refreshing every joint's state ~4x/second. The monitor
+            # consumes the same sample rather than issuing its own reads.
+            index, state = self.driver.poll_one()
+            if self.monitor is not None:
+                self.monitor.note_servo(index, state)
+
+        if self.monitor is not None and not self._supervise():
+            self.tick += 1
+            return None
 
         self.tick += 1
         return angles
+
+    def _supervise(self):
+        """Run the safety monitor. Returns False if torque is currently off."""
+        from qbi_monitor.safety import Action
+
+        verdict = self.monitor.update(gait=self.gait)
+
+        if verdict.action is Action.CONTINUE:
+            if verdict.resume and self.relaxed:
+                self._resume_after_fault()
+            return not self.relaxed
+
+        if not self.relaxed:
+            # Fault: torque off IMMEDIATELY. No crouch, no back-off -- the
+            # robot drops where it stands and the operator picks it up.
+            self._relax_now(verdict.reason)
+
+        if verdict.action is Action.HALT:
+            self.halted = True
+            self.running = False
+        return False
+
+    def _relax_now(self, reason):
+        self.relaxed = True
+        if self.driver is not None:
+            self.driver.relax()
+        print(f"  !! torque OFF: {reason}")
+
+    def _resume_after_fault(self):
+        """Re-enable torque without letting the servos snap.
+
+        The stale goal position may be far from where the robot actually
+        came to rest, so we hand the driver the servos' *measured* positions
+        first and let the gait blend out from there.
+        """
+        self.relaxed = False
+        if self.driver is None:
+            return
+
+        states = self.driver.read_all_states()
+        current = [
+            self.driver.steps_to_degrees(i, s.position)
+            for i, s in enumerate(states) if s is not None
+        ]
+        if len(current) == len(self.driver.servo_ids):
+            self.driver.command(current)
+
+        # Come back sitting, not standing -- a fault means we don't trust
+        # the robot's footing, so the lowest, most stable pose is right.
+        self.gait.set_stand(False)
+        self.gait.set_command(0.0, 0.0)
+        print("  -> torque back ON, resuming from measured positions")
 
     def _read_input(self):
         if self.joystick is None or not self.joystick.connected:
@@ -134,7 +204,10 @@ class RobotController:
 
     def sit_and_stop(self):
         """Lower the robot gently, then leave the servos holding a sane pose."""
-        if self.driver is None:
+        if self.driver is None or self.relaxed or self.halted:
+            # Torque is already off (or deliberately killed by a fault) --
+            # re-energising 12 servos just to sit down would undo exactly
+            # what the safety monitor decided.
             return
         self._say("sitting down before shutdown")
         self.gait.set_command(0.0, 0.0)
@@ -184,7 +257,15 @@ def build_parser():
     p.add_argument("--hardware", action="store_true",
                    help="drive the real servos (default is a dry run)")
     p.add_argument("--imu", action="store_true",
-                   help="read the BNO085 and show orientation")
+                   help="read the BNO085 (automatic with --hardware)")
+    p.add_argument("--no-imu", action="store_true",
+                   help="run without the IMU -- also disables fall detection")
+    p.add_argument("--no-safety", action="store_true",
+                   help="disable the safety monitor entirely (not recommended)")
+    p.add_argument("--retry-after", type=float, default=60.0, metavar="SEC",
+                   help="seconds to stay relaxed after a fault (default 60)")
+    p.add_argument("--max-retries", type=int, default=3,
+                   help="give up after this many faults (default 3)")
     p.add_argument("--gait", default="trot", choices=("trot", "walk", "bound"))
     p.add_argument("--joystick", metavar="PATH", default=None,
                    help="force a specific /dev/input/eventN")
@@ -215,14 +296,17 @@ def main(argv=None):
                                    verbose=not args.quiet)
         joystick.start()
 
+    # The IMU comes up with the servos: fall detection depends on it, so any
+    # run that can actually move the robot gets it by default.
+    want_imu = (args.imu or args.hardware) and not args.no_imu
     imu = None
-    if args.imu:
+    if want_imu:
         from qbi_imu.bno085 import BNO085
         imu = BNO085()
         if imu.available:
             imu.start()
         else:
-            print("IMU unavailable -- continuing without it")
+            print("IMU unavailable -- continuing WITHOUT fall detection")
             imu = None
 
     driver = None
@@ -242,7 +326,25 @@ def main(argv=None):
                 imu.stop()
             return 1
 
+    # Safety supervision only means anything with real servos to protect.
+    monitor = None
+    if args.hardware and not args.no_safety:
+        from qbi_monitor.safety import SafetyMonitor
+        monitor = SafetyMonitor(driver=driver, imu=imu,
+                                retry_after_s=args.retry_after,
+                                max_retries=args.max_retries,
+                                verbose=not args.quiet)
+        if not monitor.start():
+            print("Refusing to start -- see the fault above.")
+            if joystick:
+                joystick.stop()
+            if imu:
+                imu.stop()
+            driver.close()
+            return 2
+
     controller = RobotController(driver=driver, joystick=joystick, imu=imu,
+                                 monitor=monitor,
                                  gait=args.gait,
                                  stand_height=args.stand_height,
                                  verbose=not args.quiet)
@@ -263,8 +365,14 @@ def main(argv=None):
         if imu:
             imu.stop()
         if driver:
-            driver.close()
-    return 0
+            # If a fault already killed torque, don't re-open the bus just to
+            # relax again -- and never relax a robot that shut down cleanly
+            # while standing without sitting it down first.
+            driver.close(relax=not controller.relaxed)
+
+    # Non-zero tells a wrapper script the run ended in a fault rather than
+    # finishing normally.
+    return 2 if controller.halted else 0
 
 
 if __name__ == "__main__":
