@@ -196,9 +196,10 @@ python3 -c "import cv2; print([l for l in cv2.getBuildInformation().split(chr(10
 
 ```bash
 python3 qbi_controller/test_gait_engine.py              # gait math + safe ranges
+python3 qbi_behavior/test_behaviors.py                  # steering / search logic
 python3 qbi_hardware/dev_test_scripts/test_ik_math.py   # IK invariants
 ```
 
-Both are hardware-free. The bench scripts in
+All three are hardware-free — no servos, no camera. The bench scripts in
 [qbi_hardware/dev_test_scripts/](qbi_hardware/dev_test_scripts/) do need a
 robot attached.

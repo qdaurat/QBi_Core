@@ -113,6 +113,9 @@ QBi_Core/
   someone, so it composes with `&&`.
 - `qbi_following_person.py` — proportional turn-and-approach on bearing and
   closeness, with a lost-target grace period. Optional bark.
+- `test_behaviors.py` — 16 hardware-free tests driving both behaviors from a
+  stubbed vision source, so the steering/search logic is testable without a
+  camera or a person.
 
 ## Conventions
 - **Units**: degrees over module boundaries and IK output; millimetres for IK
@@ -148,9 +151,11 @@ QBi_Core/
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK change lands: `python3 qbi_controller/test_gait_engine.py`
-  and `python3 qbi_hardware/dev_test_scripts/test_ik_math.py`. Both are
-  hardware-free and fast.
+- Before any gait/IK/behavior change lands, run the three hardware-free
+  suites — all fast, none need a robot or camera:
+  `python3 qbi_controller/test_gait_engine.py`,
+  `python3 qbi_behavior/test_behaviors.py`,
+  `python3 qbi_hardware/dev_test_scripts/test_ik_math.py`.
 - First hardware run of anything new: hold the robot off the ground.
 - Closing `ServoDriver` torque-disables all servos — the robot **drops**.
   `RobotController.sit_and_stop()` lowers it first.
