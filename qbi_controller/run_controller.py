@@ -16,14 +16,13 @@ The loop is a fixed 50Hz: joystick -> gait engine -> IK -> servo bus.
 """
 
 import argparse
-import math
 import signal
 import sys
 import time
 
 from qbi_hardware.ik_solver import QBiKinematics
 from qbi_hardware import qbi_robot_parameters as params
-from .gait_engine import GaitEngine, LEG_NAMES
+from .gait_engine import GaitEngine
 
 CONTROL_HZ = 50.0
 CONTROL_DT = 1.0 / CONTROL_HZ

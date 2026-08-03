@@ -14,7 +14,7 @@ Frame/unit contract:
 
 import time
 
-from .Feetech import FeetechQBi, ServoState
+from .Feetech import FeetechQBi
 from . import qbi_robot_parameters as params
 
 STEPS_PER_DEG = 4096.0 / 360.0

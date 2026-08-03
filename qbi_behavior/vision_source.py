@@ -12,7 +12,7 @@ can decide for itself when to stop trusting an old sighting.
 import threading
 import time
 
-from qbi_vision.camera import Camera, CameraError
+from qbi_vision.camera import Camera
 from qbi_vision.detector import PersonDetector, draw_detections
 from qbi_vision.geometry import CameraGeometry
 from qbi_vision.tracker import PersonTracker
