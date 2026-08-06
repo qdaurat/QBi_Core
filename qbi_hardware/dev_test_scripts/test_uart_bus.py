@@ -3,6 +3,8 @@
 
     python3 qbi_hardware/dev_test_scripts/test_uart_bus.py            # full check
     python3 qbi_hardware/dev_test_scripts/test_uart_bus.py --gpio-only  # no servos needed
+    python3 qbi_hardware/dev_test_scripts/test_uart_bus.py --echo-only  # bisect the link
+    python3 qbi_hardware/dev_test_scripts/test_uart_bus.py --scan       # find any id/baud
     python3 qbi_hardware/dev_test_scripts/test_uart_bus.py --sweep      # tune tx_tail_us
     python3 qbi_hardware/dev_test_scripts/test_uart_bus.py --set-return-delay
 
@@ -11,6 +13,7 @@ script. It works up the stack in the order things can break:
 
     environment  -> is the UART actually free, or is Linux using it?
     GPIO         -> does the direction pin exist and toggle?
+    echo         -> do we hear ourselves? bisects our side vs the servos'
     ping         -> do servos answer at all?
     reliability  -> do they answer EVERY time, or 95% of the time?
     timing       -> how much of the 20ms control budget does a tick cost?
@@ -140,9 +143,126 @@ def check_gpio(gpio, chip):
 
 # -- servos ---------------------------------------------------------------
 
+def check_echo(port, gpio, chip):
+    """Do we hear our own transmission come back off DATA_LINE?
+
+    The single most useful test on this bus, because it bisects the fault
+    cleanly. The Pi's RX taps DATA_LINE through the divider, and the buffer
+    drives DATA_LINE while we transmit -- so a correct link MUST feed our own
+    bytes back at us.
+
+        echo present -> Pi TX reaches the wire, OE polarity is right, the
+                        divider works, and the baud rate is clean. Everything
+                        on our side is proven; look servo-side.
+        echo absent  -> the fault is on our side, before the servos are even
+                        involved.
+
+    It does NOT prove servo power: the buffer's VCC comes from a node shared
+    with the Pi's own 5V rail, so a flat or disconnected battery gives a
+    perfect echo and zero servo replies.
+    """
+    import serial
+    import lgpio
+
+    print("\n3. Loopback echo")
+    pattern = bytes([0xFF, 0xFF, 0x01, 0x02, 0x01, 0xFB])
+
+    handle = lgpio.gpiochip_open(chip)
+    lgpio.gpio_claim_output(handle, gpio, 0)
+    ser = serial.Serial(port, params.BAUD_RATE, timeout=0.05)
+
+    def shot(drive):
+        ser.reset_input_buffer()
+        if drive:
+            lgpio.gpio_write(handle, gpio, 1)
+        ser.write(pattern)
+        ser.flush()
+        if drive:
+            lgpio.gpio_write(handle, gpio, 0)
+        time.sleep(0.02)
+        return ser.read(64)
+
+    try:
+        driven = shot(True)
+        undriven = shot(False)
+    finally:
+        lgpio.gpio_write(handle, gpio, 0)
+        lgpio.gpio_free(handle, gpio)
+        lgpio.gpiochip_close(handle)
+        ser.close()
+
+    if driven.startswith(pattern):
+        print(f"   ok    {len(pattern)} bytes returned intact -- TX, OE "
+              f"polarity, divider and baud all good")
+        if undriven:
+            print("   warn  bytes also came back with the buffer DISABLED; "
+                  "OE may not be gating anything")
+        return True
+
+    if driven:
+        print(f"   FAIL  echo corrupt: sent {pattern.hex(' ')}")
+        print(f"         got  {driven.hex(' ')}")
+        print("         signal integrity or a baud mismatch on our own loopback")
+    else:
+        print("   FAIL  no echo -- our own bytes never came back")
+        print("         TX may not reach DATA_LINE (buffer/OE wiring), RX may")
+        print("         not tap it (divider), or GPIO14/15 aren't routed to")
+        print("         the UART at all")
+        if undriven:
+            print("         NOTE: echo appeared with the buffer DISABLED -- "
+                  "OE polarity looks inverted")
+    return False
+
+
+def scan_bus(port, gpio, chip, bauds, ids):
+    """Sweep IDs and baud rates looking for anything that answers.
+
+    For when nothing responds at the configured settings: separates "wrong
+    ID / wrong baud" from "nothing is alive on this wire".
+    """
+    import serial
+    import lgpio
+
+    handle = lgpio.gpiochip_open(chip)
+    lgpio.gpio_claim_output(handle, gpio, 0)
+
+    def ping_packet(servo_id):
+        head = [0xFF, 0xFF, servo_id, 0x02, 0x01]
+        return bytes(head + [(~sum(head[2:])) & 0xFF])
+
+    try:
+        for baud in bauds:
+            ser = serial.Serial(port, baud, timeout=0.008)
+            found = []
+            try:
+                for servo_id in ids:
+                    packet = ping_packet(servo_id)
+                    ser.reset_input_buffer()
+                    lgpio.gpio_write(handle, gpio, 1)
+                    ser.write(packet)
+                    ser.flush()
+                    lgpio.gpio_write(handle, gpio, 0)
+                    reply = ser.read(len(packet) + 6)
+                    # Anything past our own echo means somebody answered.
+                    if len(reply) > len(packet):
+                        found.append(servo_id)
+            finally:
+                ser.close()
+
+            print(f"   {baud:>9} baud, {len(ids)} ids: "
+                  f"{found if found else 'no response'}")
+            if found:
+                return baud, found
+    finally:
+        lgpio.gpio_write(handle, gpio, 0)
+        lgpio.gpio_free(handle, gpio)
+        lgpio.gpiochip_close(handle)
+    return None, []
+
+
 def check_ping(bus, servo_ids):
     """Which servos answer at all?"""
-    print("\n3. Servo ping")
+    print("\n4. Servo ping")
     found, missing = [], []
     for servo_id in servo_ids:
         (found if bus.ping(servo_id) is not None else missing).append(servo_id)
@@ -159,7 +279,7 @@ def check_ping(bus, servo_ids):
 
 def check_reliability(bus, servo_ids, rounds):
     """Do they answer EVERY time? Intermittent is worse than dead."""
-    print(f"\n4. Reliability ({rounds} reads per servo)")
+    print(f"\n5. Reliability ({rounds} reads per servo)")
     worst = 100.0
     for servo_id in servo_ids:
         good = sum(1 for _ in range(rounds) if bus.read_state(servo_id) is not None)
@@ -177,7 +297,7 @@ def check_reliability(bus, servo_ids, rounds):
 
 def check_timing(bus, servo_ids):
     """Does a control tick's worth of traffic fit in 20ms?"""
-    print("\n5. Timing against the 50Hz budget")
+    print("\n6. Timing against the 50Hz budget")
 
     reads = []
     for _ in range(50):
@@ -294,6 +414,10 @@ def build_parser():
                    help="reads per servo for the reliability check")
     p.add_argument("--gpio-only", action="store_true",
                    help="check environment and the pin, then stop (no servos)")
+    p.add_argument("--echo-only", action="store_true",
+                   help="stop after the loopback echo test (no servos needed)")
+    p.add_argument("--scan", action="store_true",
+                   help="sweep every id and several bauds looking for life")
     p.add_argument("--sweep", action="store_true",
                    help="sweep tx_tail_us and report the smallest that works")
     p.add_argument("--sweep-values", default="0,50,100,200,400,800",
@@ -304,6 +428,36 @@ def build_parser():
                    help=f"write Return_Delay_Time to every servo "
                         f"(default {params.BUS_RETURN_DELAY})")
     return p
+
+
+def _explain_silent_bus():
+    """Nothing answered, but our own loopback is fine. Say what that means.
+
+    The echo passing rules out every fault on the Pi side, so the remaining
+    causes are all electrical and downstream of the buffer output.
+    """
+    print("\n" + "-" * 52)
+    print("The loopback echo passes but no servo answers. That rules out the")
+    print("Pi, the UART, the direction pin, the buffer and the baud rate --")
+    print("the fault is downstream of the buffer output. In likelihood order:")
+    print()
+    print("  1. SERVO POWER. Measure V_SERVO at a servo connector (J2-J5")
+    print("     pin 2) to GND -- expect battery voltage, ~7.4V. If it reads")
+    print("     0V, check the battery connection and the F1 fuse.")
+    print("     NOTE: a good echo does NOT prove servo power. The buffer's")
+    print("     5V comes from a node shared with the Pi's own 5V rail, so a")
+    print("     disconnected battery looks exactly like this.")
+    print()
+    print("  2. DATA_LINE not reaching the servos. You measured it idling at")
+    print("     5V -- measure again at a servo connector (J2-J5 pin 3)")
+    print("     rather than at the buffer. A broken trace between 1Y and the")
+    print("     connectors gives a perfect echo and total servo silence.")
+    print()
+    print("  3. Servo cables not seated in J2-J5.")
+    print()
+    print("  Re-run with --scan to sweep every id and baud, or plug the USB")
+    print("  adapter back in (--port /dev/ttyUSB0) to confirm the servos")
+    print("  themselves are still alive.")
 
 
 def main(argv=None):
@@ -329,6 +483,30 @@ def main(argv=None):
         print("\nStopping before touching servos (--gpio-only).")
         return 0
 
+    echo_ok = True
+    if uart:
+        echo_ok = check_echo(args.port, args.gpio, args.chip)
+        if not echo_ok:
+            print("\nOur own side of the link is broken -- fix that before "
+                  "looking at the servos.")
+            return 1
+    if args.echo_only:
+        print("\nStopping after the echo test (--echo-only).")
+        return 0
+
+    if args.scan:
+        print("\nScanning for anything alive on the bus")
+        baud, found = scan_bus(args.port, args.gpio, args.chip,
+                               [params.BAUD_RATE, 500_000, 250_000, 115_200,
+                                57_600],
+                               list(range(0, 254)))
+        if found:
+            print(f"\n   Found {found} at {baud} baud.")
+            return 0
+        print("\n   Nothing answered at any id or baud.")
+        _explain_silent_bus()
+        return 1
+
     if args.sweep:
         values = [float(v) for v in args.sweep_values.split(",")]
         return 0 if sweep_tx_tail(args.port, servo_ids, values,
@@ -350,6 +528,7 @@ def main(argv=None):
 
         found, missing = check_ping(bus, servo_ids)
         if not found:
+            _explain_silent_bus()
             return 1
 
         worst = check_reliability(bus, found, args.rounds)
