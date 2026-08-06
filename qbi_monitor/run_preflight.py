@@ -92,7 +92,7 @@ def _check_servos(checklist, port):
     try:
         driver.open()
     except Exception as exc:
-        checklist.add("servo bus", FAIL, f"{exc}")
+        checklist.add("servo bus", FAIL, _explain_bus_failure(port, exc))
         return
 
     try:
@@ -145,6 +145,47 @@ def _check_servos(checklist, port):
             checklist.add("battery", PASS, detail)
     finally:
         driver.close(relax=False)
+
+
+def _explain_bus_failure(port, exc):
+    """Turn a bare serial error into the thing you actually need to fix.
+
+    The Pi's header UART ships as a Linux console, so on a fresh PCB build
+    the most common failure isn't wiring at all -- it's a getty holding the
+    port. A raw 'Permission denied' sends you hunting the wrong problem.
+    """
+    from pathlib import Path
+    import subprocess
+
+    message = str(exc)
+    device = Path(port)
+    hints = []
+
+    unit = f"serial-getty@{device.name}.service"
+    try:
+        active = subprocess.run(["systemctl", "is-active", unit],
+                                capture_output=True, text=True,
+                                timeout=5).stdout.strip()
+        if active == "active":
+            hints.append(f"a login console ({unit}) is holding this port -- "
+                         f"'sudo systemctl disable --now {unit}'")
+    except Exception:
+        pass
+
+    try:
+        if "console=serial" in Path("/boot/firmware/cmdline.txt").read_text():
+            hints.append("the kernel console is on this port -- remove "
+                         "console=serial0 from /boot/firmware/cmdline.txt")
+    except OSError:
+        pass
+
+    if "Permission" in message and not hints:
+        hints.append("check you are in the 'dialout' group")
+    if not device.exists():
+        hints.append(f"{port} does not exist -- is the PCB connected? "
+                     f"(USB adapter is --port /dev/ttyUSB0)")
+
+    return message + ("  |  " + "; ".join(hints) if hints else "")
 
 
 def _check_imu(checklist):

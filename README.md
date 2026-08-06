@@ -168,8 +168,54 @@ on inference.
 
 ## Hardware notes
 
-- **Servos** — 12× FeeTech STS3215 on `/dev/ttyUSB0` at 1 Mbaud. IDs are
+- **Servos** — 12× FeeTech STS3215 at 1 Mbaud, on the Pi's UART
+  (`/dev/ttyAMA0`) through the custom PCB. IDs are
   `11,12,13, 21,22,23, 31,32,33, 41,42,43` (leg × joint), *not* 1–12.
+  The USB adapter still works: `--port /dev/ttyUSB0`.
+
+### Servo bus over the PCB
+
+The PCB puts the servos on the Pi's own UART behind an SN74AHCT126 buffer
+whose output-enable is **GPIO4** — so software has to take and release the
+bus around every packet, and the Pi **hears its own transmissions** echo
+back. Both are handled inside `PortHandler`; nothing above it changes.
+
+`/dev/ttyAMA0` ships as a Linux serial console, which will fight the servos
+for the wire. Disable it once:
+
+```bash
+sudo systemctl disable --now serial-getty@ttyAMA0.service
+sudo sed -i 's/console=serial0,115200 //' /boot/firmware/cmdline.txt
+sudo reboot
+```
+
+Then bring the bus up and tune it:
+
+```bash
+python3 qbi_hardware/dev_test_scripts/test_uart_bus.py --gpio-only  # no servos
+python3 qbi_hardware/dev_test_scripts/test_uart_bus.py              # full check
+python3 qbi_hardware/dev_test_scripts/test_uart_bus.py --set-return-delay
+python3 qbi_hardware/dev_test_scripts/test_uart_bus.py --sweep      # tune tx_tail_us
+```
+
+If reads are lossy, `--set-return-delay` first (it makes the servos wait
+before answering, widening the turnaround window), then `--sweep` to find the
+smallest `tx_tail_us` that gives a perfect read rate. Put the result in
+`BUS_TX_TAIL_US` in `qbi_robot_parameters.py`.
+
+### Homing
+
+```bash
+python3 qbi_factory_setup/QBi_homing_procedure.py --legs FL   # one leg
+python3 qbi_factory_setup/QBi_homing_procedure.py --dry-run   # never write
+python3 qbi_factory_setup/QBi_homing_procedure.py             # all four
+```
+
+Two poses per joint with torque off. Solves **calib_offset only** —
+`MOTOR_DIRS` is taken as known and never written, because two poses ~180°
+apart can't resolve the knee's direction (+180 ≡ −180 mod 360). Each pose
+gives an independent estimate; a disagreement over 5° is flagged rather than
+averaged away, because that's the signature of a real mistake.
 - **Camera** — Arducam Camera Module 3 Wide on **CAM1**. Needs
   `dtoverlay=imx708,cam1` in `/boot/firmware/config.txt`. Check with
   `python3 -m qbi_vision.run_camera_view --probe`.
@@ -279,9 +325,10 @@ python3 -c "import cv2, numpy; print(cv2.__version__, numpy.__version__, \
 python3 qbi_monitor/test_monitor.py                     # safety: falls, faults, battery
 python3 qbi_controller/test_gait_engine.py              # gait math + safe ranges
 python3 qbi_behavior/test_behaviors.py                  # steering / search logic
+python3 qbi_hardware/Feetech/test_bus_direction.py      # half-duplex turnaround
 python3 qbi_hardware/dev_test_scripts/test_ik_math.py   # IK invariants
 ```
 
-69 tests, all hardware-free — no servos, no camera, no IMU. The bench scripts in
+84 tests, all hardware-free — no servos, no camera, no IMU. The bench scripts in
 [qbi_hardware/dev_test_scripts/](qbi_hardware/dev_test_scripts/) do need a
 robot attached.

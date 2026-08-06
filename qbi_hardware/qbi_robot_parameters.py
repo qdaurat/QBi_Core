@@ -24,8 +24,44 @@ rediscover the hard way.
 
 import math
 
-SERIAL_PORT = "/dev/ttyUSB0"
+# Servo bus transport.
+#
+# The robot now talks to the servos through the custom PCB, over the Pi's own
+# UART on GPIO14/15 -- NOT the old USB-serial adapter. An SN74AHCT126 buffer
+# level-shifts 3.3V -> 5V, and its output-enable is on GPIO4, so software owns
+# the half-duplex turnaround (see Feetech/bus_direction.py).
+#
+# The USB adapter still works: pass --port /dev/ttyUSB0 and the transport is
+# auto-detected from the device name, no other flags needed.
+#
+# NOTE: /dev/ttyAMA0 is the Pi's primary header UART. It ships as a Linux
+# serial console, which will fight the servos for the wire. Both the getty and
+# the kernel console have to be off:
+#     sudo systemctl disable --now serial-getty@ttyAMA0.service
+#     remove `console=serial0,115200` from /boot/firmware/cmdline.txt
+SERIAL_PORT = "/dev/ttyAMA0"
 BAUD_RATE = 1_000_000
+
+# Direction pin for the half-duplex buffer: HIGH = Pi drives the bus,
+# LOW = high-Z so a servo can reply. GPIO4 sits on gpiochip4 ("pinctrl-rp1",
+# the RP1 header controller) on a Pi 5 -- verified with lgpio on this robot,
+# NOT the gpiochip0 you'd get on a Pi 4.
+BUS_DIRECTION_GPIO = 4
+BUS_DIRECTION_CHIP = 4
+
+# Extra microseconds to hold the bus after the kernel says our bytes are out.
+# Some drivers report the FIFO empty while the shift register is still
+# clocking the last stop bit, and releasing then truncates our own packet.
+# 0 until measurement says otherwise -- tune with
+# dev_test_scripts/test_uart_bus.py, which sweeps this against ping success.
+BUS_TX_TAIL_US = 0.0
+
+# Servo Return_Delay_Time (control table register 7), in the servo's own
+# units of 2us: how long a servo waits before answering. Raising it is what
+# makes a SOFTWARE half-duplex turnaround feasible -- it buys Python time to
+# release the bus before the reply starts. 250 -> ~500us.
+# Applied by dev_test_scripts/test_uart_bus.py --set-return-delay.
+BUS_RETURN_DELAY = 250
 
 # Leg/body geometry (mm), used by ik_solver.py. L1/L2/L3 (hip link/thigh/shin)
 # are the only ones actually used by QBiKinematics.solve_leg_ik() -- L and W

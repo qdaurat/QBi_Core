@@ -69,7 +69,9 @@ class ServoState:
 class FeetechQBi:
     """Driver for a bus of FeeTech STS3215 servos."""
 
-    def __init__(self, port="/dev/ttyUSB0", baud=1_000_000, servo_ids=(), timeout=0.05):
+    def __init__(self, port="/dev/ttyAMA0", baud=1_000_000, servo_ids=(),
+                 timeout=0.05, transport="auto", tx_tail_us=0.0,
+                 direction=None):
         # self.servo_ids isn't read anywhere in this class or by any caller
         # (every real caller passes explicit IDs to each method instead) --
         # it exists only so callers who don't care can omit the argument.
@@ -80,8 +82,19 @@ class FeetechQBi:
         # it the same way the old range(1, 13) default did after the ID
         # scheme changed to the two-digit leg/joint numbering.
         self.servo_ids = list(servo_ids)
-        self._port_handler = PortHandler(port=port, baud=baud, timeout=timeout)
+        # transport/tx_tail_us pass straight through to PortHandler, which
+        # owns the half-duplex turnaround. "auto" picks USB vs UART from the
+        # device name, so nothing above here has to care which is plugged in.
+        self._port_handler = PortHandler(port=port, baud=baud, timeout=timeout,
+                                         transport=transport,
+                                         tx_tail_us=tx_tail_us,
+                                         direction=direction)
         self._protocol = ProtocolPacketHandler(self._port_handler)
+
+    @property
+    def port(self):
+        """The underlying PortHandler -- for diagnostics and tuning."""
+        return self._port_handler
 
     def __enter__(self):
         self.open()

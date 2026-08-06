@@ -22,8 +22,19 @@ camera, a gait engine, and the servo bus.
 
 ## Hardware
 - **Actuators**: 12x FeeTech STS3215 7.4V smart servos, serial bus protocol
-  (not PWM), on `/dev/ttyUSB0` at 1,000,000 baud. Servo IDs are
+  (not PWM), at 1,000,000 baud. Servo IDs are
   `11,12,13, 21,22,23, 31,32,33, 41,42,43` (leg x joint) — **not** 1-12.
+- **Servo bus is now the Pi's own UART**, through the custom PCB:
+  `/dev/ttyAMA0` (GPIO14/15), with an SN74AHCT126 buffer level-shifting
+  3.3V→5V. Its output-enable is **GPIO4** (gpiochip4, `pinctrl-rp1`), so
+  software owns the half-duplex turnaround — see `Feetech/bus_direction.py`.
+  Two consequences: the bus **echoes our own transmissions** back (the Pi's
+  RX taps the same wire), and `/dev/ttyAMA0` ships as a **Linux serial
+  console** that must be disabled or it fights the servos:
+  `sudo systemctl disable --now serial-getty@ttyAMA0.service` plus removing
+  `console=serial0,115200` from `/boot/firmware/cmdline.txt`.
+  The old USB adapter still works — `--port /dev/ttyUSB0` auto-detects and
+  skips direction control entirely.
 - **Compute**: Raspberry Pi 5 (4 cores, 4GB), Ubuntu 24.04.
   Note it's Ubuntu, not Raspberry Pi OS: `python3-picamera2` has no apt
   candidate here, which is why vision uses GStreamer/libcamerasrc instead.
@@ -74,6 +85,13 @@ QBi_Core/
   `__exit__` torque-disables. Round-robin `poll_one()` refreshes one servo
   per tick to stay within the 50Hz budget.
 - `Feetech/` — raw STS3215 serial protocol. Don't bypass it.
+  `bus_direction.py` owns who is currently driving the half-duplex wire:
+  `NullDirection` (USB adapter, hardware auto-direction) vs `GpioDirection`
+  (PCB, GPIO4 drives the buffer's OE). `port_handler.py` sequences the
+  turnaround — take bus → write → `tcdrain` → optional `tx_tail_us` guard →
+  release → **swallow the echo**. The protocol layer above is transport-
+  agnostic and identical for both; only PortHandler knows which cable is in.
+  `test_bus_direction.py` — 15 tests against a fake serial + fake GPIO.
 - `dev_test_scripts/` — hardware bench tests (need a robot) plus
   `test_ik_math.py`, which does not.
 
@@ -211,7 +229,17 @@ the control loop before raising it.
 - **Calibration offsets are only real for the FL leg.** `CALIB_OFFSETS`
   indices 3-11 (FR/RL/RR) are still zeros inherited from the original repo
   and have never been validated on this robot. Walking will be uneven until
-  `qbi_factory_setup/QBi_homing_procedure.py` is run on all four legs.
+  `qbi_factory_setup/QBi_homing_procedure.py` is run on all four legs
+  (`--legs FL` etc. does one at a time). That script solves **calib_offset
+  only** — `MOTOR_DIRS` is taken as known and never written, because a
+  two-pose measurement cannot resolve motor_dir for the knee (its hardstop
+  and zero pose are ~180deg apart, and +180 ≡ -180 mod 360).
+- **`MOTOR_DIRS` indices 3-11 are also unvalidated**, and homing now trusts
+  them rather than solving them. If a leg calibrates with a large
+  two-estimate disagreement, a wrong `MOTOR_DIRS` entry is a prime suspect.
+- **hip_aa mirrors between sides, hip_fe and knee do not.** The homing
+  script flips hip_aa's hardstop targets for FR/RR. Anything else that
+  hardcodes a hip_aa sign must do the same.
 - `THIGH_MM`/`SHIN_MM` (90/101.7) are not re-measured for the current leg
   build. Doesn't affect calibration, does affect IK accuracy when walking.
 - No obstacle avoidance. The follow behavior will walk into furniture.
@@ -223,12 +251,16 @@ the control loop before raising it.
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK/behavior/safety change lands, run the four hardware-free
-  suites (69 tests) — all fast, none need a robot, camera, or IMU:
+- Before any gait/IK/behavior/safety/bus change lands, run the five
+  hardware-free suites (84 tests) — all fast, none need a robot, camera, or
+  IMU:
   `python3 qbi_monitor/test_monitor.py`,
   `python3 qbi_controller/test_gait_engine.py`,
   `python3 qbi_behavior/test_behaviors.py`,
+  `python3 qbi_hardware/Feetech/test_bus_direction.py`,
   `python3 qbi_hardware/dev_test_scripts/test_ik_math.py`.
+- `python3 qbi_hardware/dev_test_scripts/test_uart_bus.py` brings up and
+  tunes the servo bus; `--gpio-only` works with no servos attached.
 - `python3 -m qbi_monitor.run_preflight` checks every subsystem against real
   hardware and says which one is broken.
 - First hardware run of anything new: hold the robot off the ground.

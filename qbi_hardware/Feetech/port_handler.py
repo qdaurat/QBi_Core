@@ -4,20 +4,50 @@ PortHandler doesn't know what a checksum or an instruction byte is. Its only
 job is opening/closing the port and moving bytes on and off the wire, so
 protocol_packet_handler.py can be tested against a fake port with no real
 hardware involved.
+
+It DOES own one piece of electrical reality: who is currently allowed to
+drive the half-duplex bus. See bus_direction.py -- over the USB adapter that
+is nobody's problem, but over the custom PCB's UART link the turnaround and
+the resulting self-echo are both handled here, once, so nothing above this
+file has to know which cable is plugged in.
 """
 
 import threading
+import time
 
 import serial
 
+from .bus_direction import BusDirection, NullDirection, for_port
+
 
 class PortHandler:
-    def __init__(self, port="/dev/ttyUSB0", baud=1_000_000, timeout=0.05):
+    """Opens the port and moves bytes, managing bus direction as it goes."""
+
+    def __init__(self, port="/dev/ttyAMA0", baud=1_000_000, timeout=0.05,
+                 direction=None, transport="auto", tx_tail_us=0.0,
+                 verbose=False):
         self.port_name = port
         self.baud = baud
         self.timeout = timeout
         self.ser = None
         self.lock = threading.RLock()
+
+        # How long to wait after tcdrain() before releasing the bus. Some
+        # drivers report the FIFO empty while the shift register is still
+        # clocking out the final stop bit; releasing then would truncate our
+        # own last byte. Default 0 -- raise it only if measurement says so
+        # (dev_test_scripts/test_uart_bus.py sweeps this).
+        self.tx_tail_us = tx_tail_us
+
+        self.direction = direction if direction is not None else for_port(
+            port, transport=transport, verbose=verbose)
+
+        # Diagnostics, read by the bring-up tooling.
+        self.echo_bytes_dropped = 0
+        self.echo_timeouts = 0
+        self.last_turnaround_s = 0.0
+
+    # -- lifecycle ---------------------------------------------------------
 
     def __enter__(self):
         self.open()
@@ -28,17 +58,115 @@ class PortHandler:
 
     def open(self):
         self.ser = serial.Serial(self.port_name, self.baud, timeout=self.timeout)
+        try:
+            self.direction.open()
+        except Exception:
+            # Don't leave a half-open port behind if the GPIO claim fails.
+            self.ser.close()
+            self.ser = None
+            raise
+        return self
 
     def close(self):
         if self.ser is not None:
-            self.ser.flush()  # wait for buffered writes (e.g. a torque-off) to actually go out before closing
+            try:
+                # Wait for buffered writes (e.g. a torque-off) to actually go
+                # out before closing -- dropping those would leave servos
+                # energised after a deliberate shutdown.
+                self.ser.flush()
+            except Exception:
+                pass
             self.ser.close()
             self.ser = None
+        self.direction.close()
+
+    @property
+    def is_open(self):
+        return self.ser is not None
+
+    # -- moving bytes ------------------------------------------------------
 
     def write_bytes(self, data):
+        """Send a packet, then hand the bus back to the servos.
+
+        Ordering matters and is deliberate:
+          1. clear stale RX      -- anything left over is not our reply
+          2. take the bus
+          3. write + tcdrain     -- wait for the bytes to physically leave
+          4. optional tail guard
+          5. release the bus     -- as early as correctness allows
+          6. swallow our echo    -- see bus_direction, half-duplex hears itself
+        """
+        payload = bytearray(data)
         with self.lock:
+            started = time.monotonic()
             self.ser.reset_input_buffer()
-            self.ser.write(bytearray(data))
+
+            self.direction.begin_transmit()
+            try:
+                self.ser.write(payload)
+                # tcdrain: blocks until the kernel says the bytes are out.
+                self.ser.flush()
+                if self.tx_tail_us:
+                    _busy_wait_us(self.tx_tail_us)
+            finally:
+                # Even if the write raised, the bus must go back to receive --
+                # otherwise the buffer keeps driving the line and every
+                # subsequent read on this bus fails for unrelated-looking
+                # reasons.
+                self.direction.end_transmit()
+
+            if self.direction.echoes:
+                self._drain_echo(len(payload))
+
+            self.last_turnaround_s = time.monotonic() - started
+
+    def _drain_echo(self, count):
+        """Consume the `count` bytes we just heard ourselves transmit.
+
+        Reading an exact count is deterministic; flushing the buffer and
+        hoping would race against a fast servo reply and eat the answer.
+        """
+        if count <= 0:
+            return
+        echoed = self.ser.read(count)
+        self.echo_bytes_dropped += len(echoed)
+        if len(echoed) < count:
+            # Short echo means the loopback isn't behaving as the schematic
+            # implies. Counted rather than raised: one glitch shouldn't kill
+            # a gait, but a rising count is a real signal during bring-up.
+            self.echo_timeouts += 1
 
     def read_bytes(self, n):
-        return self.ser.read(n)
+        with self.lock:
+            return self.ser.read(n)
+
+    # -- diagnostics -------------------------------------------------------
+
+    def describe(self):
+        return (f"{self.port_name} @ {self.baud} baud, "
+                f"{self.direction.describe()}"
+                + (f", tx tail {self.tx_tail_us:.0f}us" if self.tx_tail_us else ""))
+
+    @property
+    def stats(self):
+        return {
+            "echo_bytes_dropped": self.echo_bytes_dropped,
+            "echo_timeouts": self.echo_timeouts,
+            "last_turnaround_ms": self.last_turnaround_s * 1000.0,
+        }
+
+
+def _busy_wait_us(microseconds):
+    """Spin for a sub-millisecond delay.
+
+    time.sleep() can't resolve tens of microseconds -- its floor is a
+    scheduler tick, which would overshoot by more than the whole window we're
+    trying to hit. Spinning is wasteful but this runs for well under 100us.
+    """
+    deadline = time.perf_counter() + microseconds / 1_000_000.0
+    while time.perf_counter() < deadline:
+        pass
+
+
+__all__ = ["PortHandler", "BusDirection", "NullDirection", "for_port"]
