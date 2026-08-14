@@ -223,6 +223,20 @@ deadlines over 400 ticks**. The 2-thread cap is what buys that — re-measure
 the control loop before raising it.
 
 ## Known issues / gaps
+- **Servo bus reads are blocked by a hardware level problem (as of
+  2026-08-14).** Diagnosed end to end: the loopback echo is perfect and a
+  broadcast torque pulse stiffens all 12 legs (`dev_test_scripts/
+  test_servos_hear_us.py`), so the servos hear us and are surely replying --
+  but their replies reach the Pi at ~1.9V, under the RP1's 2.0V worst-case
+  input-high. The servos' internal pull-ups only reach ~3V (stiff, ~0.5k
+  combined at 12 servos), and the PCB's 1k/2k RX divider both loads the line
+  and divides that marginal high by 2/3. A 2k pull-up to 5V is already
+  tacked on (line ~2.9V). Pending rework: R1/R2 -> 4.7k/8.2k and the 2.2k
+  paralleled onto the 2k pull-up (~1k total -> ~2.2V at the Pi). Until then:
+  **writes work blind, every read fails** -- do not run anything
+  `--hardware`. Longer term (PCB v2): run the bus at 3.3V (LVC126 @ 3V3, no
+  divider, pull-up to 3.3V) and move OE to GPIO17/RTS for kernel-timed
+  direction.
 - **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°
   horizontal from the 102° diagonal spec). Run `calibrate_camera` before
   trusting anything metric.
