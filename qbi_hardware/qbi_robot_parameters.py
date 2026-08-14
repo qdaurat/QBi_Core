@@ -39,7 +39,13 @@ import math
 # the kernel console have to be off:
 #     sudo systemctl disable --now serial-getty@ttyAMA0.service
 #     remove `console=serial0,115200` from /boot/firmware/cmdline.txt
-SERIAL_PORT = "/dev/ttyAMA0"
+#
+# CURRENT STATE (2026-08-14): back on the USB adapter. The PCB's UART RX path
+# is blocked by the divider level problem (see CLAUDE.md known issues) until
+# the resistor rework lands; over USB all 12 servos ping at 100%. To go back
+# to the PCB after the rework, set this to "/dev/ttyAMA0" -- transport
+# selection is automatic from the device name.
+SERIAL_PORT = "/dev/ttyUSB0"
 BAUD_RATE = 1_000_000
 
 # Direction pin for the half-duplex buffer: HIGH = Pi drives the bus,

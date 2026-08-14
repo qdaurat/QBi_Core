@@ -237,9 +237,11 @@ the control loop before raising it.
   combined at 12 servos), and the PCB's 1k/2k RX divider both loads the line
   and divides that marginal high by 2/3. A 2k pull-up to 5V is already
   tacked on (line ~2.9V). Pending rework: R1/R2 -> 4.7k/8.2k and the 2.2k
-  paralleled onto the 2k pull-up (~1k total -> ~2.2V at the Pi). Until then:
-  **writes work blind, every read fails** -- do not run anything
-  `--hardware`. Longer term (PCB v2): run the bus at 3.3V (LVC126 @ 3V3, no
+  paralleled onto the 2k pull-up (~1k total -> ~2.2V at the Pi). Until the rework, the robot
+  runs on the **USB adapter** (SERIAL_PORT is /dev/ttyUSB0 again; verified
+  12/12 servos, 100% reliability, 4ms/tick = 20% of the 50Hz budget). The
+  blind EEPROM writes from the deaf period all landed (Return_Delay=250,
+  Response_Status_Level=1 confirmed by readback). Longer term (PCB v2): run the bus at 3.3V (LVC126 @ 3V3, no
   divider, pull-up to 3.3V) and move OE to GPIO17/RTS for kernel-timed
   direction.
 - **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°
