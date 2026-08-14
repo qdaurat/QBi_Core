@@ -86,16 +86,33 @@ class PortHandler:
 
     # -- moving bytes ------------------------------------------------------
 
+    # Fixed safety margin added to the computed wire time before releasing
+    # the bus. Covers the (small) lag between write() returning and the UART
+    # actually starting to shift bits out. Releasing EARLY truncates our own
+    # packet; the echo drain detects that (short echo -> echo_timeouts).
+    TIMED_RELEASE_MARGIN_US = 80.0
+
     def write_bytes(self, data):
         """Send a packet, then hand the bus back to the servos.
 
         Ordering matters and is deliberate:
           1. clear stale RX      -- anything left over is not our reply
           2. take the bus
-          3. write + tcdrain     -- wait for the bytes to physically leave
+          3. write + wait out the wire time (see below)
           4. optional tail guard
           5. release the bus     -- as early as correctness allows
           6. swallow our echo    -- see bus_direction, half-duplex hears itself
+
+        Step 3 deliberately does NOT use tcdrain on the half-duplex path.
+        Measured on the Pi 5's PL011, tcdrain returns ~3ms after a 60us
+        packet -- it sleeps in scheduler quanta, not bit times -- which kept
+        the buffer driving the bus long after our last stop bit and crushed
+        every servo reply that began inside that window. Instead: write()
+        hands the bytes to the kernel (the UART starts draining immediately),
+        and we busy-wait the packet's exact wire time plus a small margin.
+        The timestamp is taken AFTER write() returns, so scheduling delays
+        can only make the release later than the true end of transmission,
+        never earlier.
         """
         payload = bytearray(data)
         with self.lock:
@@ -105,10 +122,17 @@ class PortHandler:
             self.direction.begin_transmit()
             try:
                 self.ser.write(payload)
-                # tcdrain: blocks until the kernel says the bytes are out.
-                self.ser.flush()
-                if self.tx_tail_us:
-                    _busy_wait_us(self.tx_tail_us)
+                if self.direction.echoes:
+                    # Half-duplex turnaround: timed release, not tcdrain.
+                    wire_us = len(payload) * 10 * 1_000_000.0 / self.baud
+                    _busy_wait_us(wire_us + self.TIMED_RELEASE_MARGIN_US
+                                  + self.tx_tail_us)
+                else:
+                    # USB adapter: direction is handled in hardware, nothing
+                    # is waiting on our release, so tcdrain's slack is fine.
+                    self.ser.flush()
+                    if self.tx_tail_us:
+                        _busy_wait_us(self.tx_tail_us)
             finally:
                 # Even if the write raised, the bus must go back to receive --
                 # otherwise the buffer keeps driving the line and every

@@ -386,15 +386,32 @@ def set_return_delay(bus, servo_ids, value):
 
     This is the single most effective knob for making a software-timed
     half-duplex turnaround reliable: it widens the window between our last
-    bit going out and the servo's first bit coming back.
+    bit going out and the servo's first bit coming back. A servo with the
+    delay at ~0 starts replying microseconds after our stop bit -- while our
+    buffer is still driving the line -- and the reply is crushed unheard.
+
+    Two subtleties:
+      - The register lives in EEPROM, which ships write-LOCKED. Each write
+        is wrapped in unlock -> write -> relock or it lands on nothing.
+      - This must work BLIND: the whole point of raising the delay is that
+        reads may not be working yet. A failed read-back is reported as
+        'written blind', not as failure.
     """
     print(f"\nSetting Return_Delay_Time = {value} (~{value * 2}us) on all servos")
+    print("   (EEPROM register: unlocking, writing, relocking each servo)")
     for servo_id in servo_ids:
         try:
+            bus.set_eeprom_lock(servo_id, False)
             bus.write_reg(servo_id, "Return_Delay_Time", value)
+            bus.set_eeprom_lock(servo_id, True)
             readback = bus.read_reg(servo_id, "Return_Delay_Time")
-            mark = "ok  " if readback == value else "FAIL"
-            print(f"   {mark}  servo {servo_id}: reads back {readback}")
+            if readback == value:
+                print(f"   ok    servo {servo_id}: reads back {readback}")
+            elif readback is None:
+                print(f"   sent  servo {servo_id}: written blind "
+                      f"(reads not working yet -- expected during bring-up)")
+            else:
+                print(f"   FAIL  servo {servo_id}: reads back {readback}")
         except Exception as exc:
             print(f"   FAIL  servo {servo_id}: {exc}")
 

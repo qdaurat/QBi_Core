@@ -37,13 +37,13 @@ class FakeSerial:
         if self._echo:
             # The physical bus feeds our own bytes straight back at us.
             self._rx += data
+        # The servo's reply follows our transmission on the wire.
+        self._rx += self._pending_reply
+        self._pending_reply = bytearray()
         return len(data)
 
     def flush(self):
         self.events.append(("flush", None))
-        # The servo only answers after we've finished transmitting.
-        self._rx += self._pending_reply
-        self._pending_reply = bytearray()
 
     def reset_input_buffer(self):
         self.events.append(("reset_input", None))
@@ -142,12 +142,35 @@ def test_bus_is_held_for_the_whole_write():
 
     take = steps.index("direction:transmit")
     write = steps.index("write")
-    flush = steps.index("flush")
     release = steps.index("direction:receive")
 
-    assert take < write < flush < release, (
-        f"bus must be taken before the write and released only after the "
-        f"drain, got {steps}")
+    assert take < write < release, (
+        f"bus must be taken before the write and released after it, "
+        f"got {steps}")
+    # The half-duplex path must NOT use tcdrain: measured on the Pi 5 it
+    # returns ~3ms after a 60us packet, holding the bus so long that every
+    # servo reply started inside the window and was crushed.
+    assert "flush" not in steps, "tcdrain used on the half-duplex path"
+
+
+def test_release_waits_out_the_wire_time():
+    """The timed release must actually span the packet's wire time."""
+    import time
+    handler, port, _ = build()
+    payload = bytes(100)   # 1000us on the wire at 1Mbaud
+    started = time.perf_counter()
+    handler.write_bytes(payload)
+    elapsed_us = (time.perf_counter() - started) * 1e6
+    assert elapsed_us >= 1000, (
+        f"released after {elapsed_us:.0f}us -- before the 1000us packet "
+        f"finished transmitting; our own tail would be truncated")
+
+
+def test_usb_path_still_uses_tcdrain():
+    """No direction pin to race on USB -- keep the kernel's own drain."""
+    handler, port, _ = build(echo=False)
+    handler.write_bytes(b"\x01\x02")
+    assert "flush" in order(port.events)
 
 
 def test_stale_rx_is_cleared_before_taking_the_bus():
@@ -224,7 +247,7 @@ def test_tx_tail_guard_delays_the_release():
 
     assert elapsed_us >= 400, f"tail guard did not wait, took {elapsed_us:.0f}us"
     steps = order(port.events)
-    assert steps.index("flush") < steps.index("direction:receive")
+    assert steps.index("write") < steps.index("direction:receive")
 
 
 def test_closing_releases_the_bus():
