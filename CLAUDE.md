@@ -227,8 +227,13 @@ the control loop before raising it.
   2026-08-14).** Diagnosed end to end: the loopback echo is perfect and a
   broadcast torque pulse stiffens all 12 legs (`dev_test_scripts/
   test_servos_hear_us.py`), so the servos hear us and are surely replying --
-  but their replies reach the Pi at ~1.9V, under the RP1's 2.0V worst-case
-  input-high. The servos' internal pull-ups only reach ~3V (stiff, ~0.5k
+  but their replies reach the Pi under the RP1's input thresholds. Replies
+  are CONFIRMED present on the wire (flood A/B on the meter: 2.57V pinging a
+  real id vs 3.09V pinging a ghost, repeatable) -- the fault is 100% on the
+  receive side. Also fixed along the way: tcdrain returns ~3ms late on the
+  PL011, so the bus release is now timed from the packet's wire time
+  (port_handler.py), and Return_Delay_Time=250 / Response_Status_Level=1
+  were written blind to all servos (EEPROM unlock/relock). The servos' internal pull-ups only reach ~3V (stiff, ~0.5k
   combined at 12 servos), and the PCB's 1k/2k RX divider both loads the line
   and divides that marginal high by 2/3. A 2k pull-up to 5V is already
   tacked on (line ~2.9V). Pending rework: R1/R2 -> 4.7k/8.2k and the 2.2k
