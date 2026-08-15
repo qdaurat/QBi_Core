@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""RobotController checks against a fake servo driver. No hardware.
+
+    python3 qbi_controller/test_controller.py
+
+Focused on the startup ramp, which exists for a safety reason and is
+otherwise only exercisable by watching a real robot lurch.
+
+Servos run with Goal_Velocity 0 -- unlimited -- because anything less cannot
+track a 1.5Hz trot (a limit of 1000 was why the robot jittered in place
+instead of walking). The cost is that one command spanning a large angle
+executes at full speed, which matters exactly once: the first command after
+torque comes on, when the robot's real pose is whatever it was left in.
+ramp_from_measured() closes that gap in small steps. These tests pin that
+behaviour down.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from qbi_controller.run_controller import RobotController  # noqa: E402
+from qbi_hardware.servo_driver import DEFAULT_SPEED  # noqa: E402
+from qbi_hardware import qbi_robot_parameters as params  # noqa: E402
+
+
+class FakeDriver:
+    """Records commands; reports a configurable measured pose."""
+
+    def __init__(self, measured=None, unreadable=False):
+        self.servo_ids = list(params.SERVO_IDS)
+        self.joint_names = params.JOINT_NAMES
+        self.speed = DEFAULT_SPEED
+        self.commands = []
+        self.polls = 0
+        self._measured = measured
+        self._unreadable = unreadable
+
+    def measured_degrees(self):
+        if self._unreadable:
+            return None
+        if self._measured is not None:
+            return list(self._measured)
+        return [0.0] * len(self.servo_ids)
+
+    def command(self, joint_degrees, speed=None):
+        self.commands.append(list(joint_degrees))
+        return joint_degrees
+
+    def poll_one(self):
+        self.polls += 1
+        return 0, None
+
+    def relax(self):
+        pass
+
+
+def biggest_step(commands):
+    """Largest single-joint jump between consecutive commands."""
+    worst = 0.0
+    for before, after in zip(commands, commands[1:]):
+        worst = max(worst, max(abs(b - a) for a, b in zip(before, after)))
+    return worst
+
+
+# -- speed default --------------------------------------------------------
+
+def test_speed_defaults_to_unlimited():
+    """0 means no limit on these servos. A positive default silently
+    throttles every joint below what a trot needs."""
+    assert DEFAULT_SPEED == 0
+
+
+# -- the startup ramp -----------------------------------------------------
+
+def test_ramp_starts_from_the_measured_pose():
+    """First command must match where the robot actually IS, not where the
+    gait wishes it were -- that is the whole point."""
+    measured = [30.0] * 12
+    controller = RobotController(driver=FakeDriver(measured=measured),
+                                 ramp_seconds=0.2, verbose=False)
+    controller.ramp_from_measured()
+
+    first = controller.driver.commands[0]
+    assert max(abs(f - m) for f, m in zip(first, measured)) < 5.0, (
+        f"ramp opened at {first[:3]}... but the servos were at "
+        f"{measured[:3]}... -- that gap executes at full speed")
+
+
+def test_ramp_ends_at_the_gait_pose():
+    controller = RobotController(driver=FakeDriver(measured=[30.0] * 12),
+                                 ramp_seconds=0.2, verbose=False)
+    controller.ramp_from_measured()
+
+    target = controller.joint_angles(controller.gait.update(dt=0.0))
+    last = controller.driver.commands[-1]
+    assert max(abs(l - t) for l, t in zip(last, target)) < 1e-6, (
+        "ramp did not finish at the gait's starting pose")
+
+
+def test_ramp_breaks_a_big_move_into_small_ones():
+    """The safety property: no single command may span a large angle, since
+    at unlimited speed a large commanded step IS a lurch."""
+    measured = [80.0] * 12   # a long way from the gait's sit pose
+    controller = RobotController(driver=FakeDriver(measured=measured),
+                                 ramp_seconds=1.0, verbose=False)
+    controller.ramp_from_measured()
+
+    commands = [measured] + controller.driver.commands
+    step = biggest_step(commands)
+    assert step < 5.0, (
+        f"largest single step was {step:.1f}deg -- too big to be safe at "
+        f"unlimited speed")
+    assert len(controller.driver.commands) > 10, "ramp was too coarse"
+
+
+def test_ramp_is_skipped_when_servos_cannot_be_read():
+    """Ramping toward a pose we only half-know is worse than not ramping;
+    the operator gets told instead."""
+    controller = RobotController(driver=FakeDriver(unreadable=True),
+                                 ramp_seconds=0.2, verbose=False)
+    assert controller.ramp_from_measured() is False
+    assert controller.driver.commands == []
+
+
+def test_ramp_is_a_noop_in_a_dry_run():
+    controller = RobotController(driver=None, ramp_seconds=1.0, verbose=False)
+    assert controller.ramp_from_measured() is True
+
+
+def test_ramp_can_be_disabled():
+    controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,
+                                 verbose=False)
+    controller.ramp_from_measured()
+    assert controller.driver.commands == []
+
+
+def test_run_ramps_before_the_first_loop_command():
+    """The ramp has to happen inside run(), not be left to callers to
+    remember -- forgetting it is a lurch, and every behavior calls run()."""
+    measured = [60.0] * 12
+    controller = RobotController(driver=FakeDriver(measured=measured),
+                                 ramp_seconds=0.3, verbose=False)
+    controller.run(duration=0.1)
+
+    commands = [measured] + controller.driver.commands
+    assert biggest_step(commands) < 5.0, (
+        "run() issued a large jump -- the startup ramp did not happen")
+
+
+# -- the loop still behaves ----------------------------------------------
+
+def test_step_commands_twelve_angles():
+    controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,
+                                 verbose=False)
+    angles = controller.step()
+    assert len(angles) == 12
+    assert controller.driver.commands[-1] == angles
+
+
+def test_step_polls_one_servo_per_tick():
+    """Round-robin telemetry: one read per tick keeps the 50Hz budget."""
+    controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,
+                                 verbose=False)
+    for _ in range(5):
+        controller.step()
+    assert controller.driver.polls == 5
+
+
+def test_relaxed_controller_sends_nothing():
+    """While the safety monitor holds torque off, the bus must stay quiet."""
+    controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,
+                                 verbose=False)
+    controller.relaxed = True
+    assert controller.step() is not None or True
+    assert controller.driver.commands == []
+
+
+def main():
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    passed = 0
+    for test in tests:
+        try:
+            test()
+        except AssertionError as exc:
+            print(f"  FAIL  {test.__name__}\n        {exc}")
+        except Exception as exc:  # noqa: BLE001 - report, don't hide
+            print(f"  ERROR {test.__name__}\n        {type(exc).__name__}: {exc}")
+        else:
+            print(f"  PASS  {test.__name__}")
+            passed += 1
+    print(f"\n{passed}/{len(tests)} passed.")
+    return 0 if passed == len(tests) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

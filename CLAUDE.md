@@ -84,6 +84,10 @@ QBi_Core/
   clamp → motor direction → calibration offset → steps). Context manager;
   `__exit__` torque-disables. Round-robin `poll_one()` refreshes one servo
   per tick to stay within the 50Hz budget.
+  **`DEFAULT_SPEED = 0` means UNLIMITED**, not stopped. It was 1000, which
+  clamped every joint below what a 1.5Hz trot needs — the robot jittered in
+  place instead of walking. Don't raise it to "smooth" anything; a limit is
+  what caused the jitter.
 - `Feetech/` — raw STS3215 serial protocol. Don't bypass it.
   `bus_direction.py` owns who is currently driving the half-duplex wire:
   `NullDirection` (USB adapter, hardware auto-direction) vs `GpioDirection`
@@ -107,6 +111,14 @@ QBi_Core/
 - `run_controller.py` — **the script that makes the robot move.** Fixed 50Hz
   loop: input → gait → IK → bus. `RobotController` is also the reusable
   class the behaviors drive.
+- `run_controller.ramp_from_measured()` — because servos run unlimited, the
+  first command after torque-on would otherwise snap across the gap between
+  the robot's real pose and the gait's. The ramp reads measured positions,
+  commands those first, then steps to the gait pose with each joint moving
+  at most `MAX_RAMP_STEP_DEG` per command. Called automatically by `run()`.
+- `test_controller.py` — 11 hardware-free tests, mostly pinning that ramp
+  down (it's a safety property otherwise only visible by watching a robot
+  lurch).
 - `test_gait_engine.py` — 14 hardware-free tests. The critical one is
   `test_all_gaits_stay_in_safe_range`, which sweeps every gait × stride ×
   turn × height through the IK and asserts nothing exceeds the safe ranges.
@@ -276,11 +288,12 @@ the control loop before raising it.
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK/behavior/safety/bus change lands, run the five
-  hardware-free suites (84 tests) — all fast, none need a robot, camera, or
+- Before any gait/IK/behavior/safety/bus change lands, run the six
+  hardware-free suites (97 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_monitor/test_monitor.py`,
   `python3 qbi_controller/test_gait_engine.py`,
+  `python3 qbi_controller/test_controller.py`,
   `python3 qbi_behavior/test_behaviors.py`,
   `python3 qbi_hardware/Feetech/test_bus_direction.py`,
   `python3 qbi_hardware/dev_test_scripts/test_ik_math.py`.

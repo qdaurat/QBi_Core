@@ -16,6 +16,7 @@ The loop is a fixed 50Hz: joystick -> gait engine -> IK -> servo bus.
 """
 
 import argparse
+import math
 import signal
 import sys
 import time
@@ -27,12 +28,18 @@ from .gait_engine import GaitEngine
 CONTROL_HZ = 50.0
 CONTROL_DT = 1.0 / CONTROL_HZ
 
+# Largest angle any single joint may be asked to move in one command during
+# the startup ramp. Servos run unlimited, so a commanded step IS executed at
+# full speed -- keeping each step small is what makes that safe.
+MAX_RAMP_STEP_DEG = 2.0
+
 
 class RobotController:
     """Ties gamepad + gait engine + IK + servo bus into one 50Hz loop."""
 
     def __init__(self, driver=None, joystick=None, imu=None, monitor=None,
-                 gait="trot", stand_height=150.0, verbose=True):
+                 gait="trot", stand_height=150.0, ramp_seconds=1.5,
+                 verbose=True):
         self.driver = driver          # None => dry run
         self.joystick = joystick      # None => no gamepad
         self.imu = imu                # None => no IMU
@@ -41,6 +48,9 @@ class RobotController:
 
         self.ik = QBiKinematics()
         self.gait = GaitEngine(gait=gait, stand_height_mm=stand_height)
+        # Seconds spent easing from the servos' measured pose to the gait's
+        # first pose at startup. See ramp_from_measured().
+        self.ramp_seconds = ramp_seconds
 
         # Open-loop fallback when there's no gamepad attached.
         self.manual_stride = 0.0
@@ -130,12 +140,8 @@ class RobotController:
         if self.driver is None:
             return
 
-        states = self.driver.read_all_states()
-        current = [
-            self.driver.steps_to_degrees(i, s.position)
-            for i, s in enumerate(states) if s is not None
-        ]
-        if len(current) == len(self.driver.servo_ids):
+        current = self.driver.measured_degrees()
+        if current is not None:
             self.driver.command(current)
 
         # Come back sitting, not standing -- a fault means we don't trust
@@ -143,6 +149,59 @@ class RobotController:
         self.gait.set_stand(False)
         self.gait.set_command(0.0, 0.0)
         print("  -> torque back ON, resuming from measured positions")
+
+    def ramp_from_measured(self, seconds=None):
+        """Ease from where the servos actually ARE to the gait's first pose.
+
+        Servos run unlimited (Goal_Velocity 0) so the gait can track a trot;
+        the price is that a single command spanning a large angle executes at
+        full speed. That is only dangerous once -- the first command after
+        torque comes on, when the robot's real pose is whatever it was left
+        in and the gait's is a fresh sit.
+
+        So interpolate: read the measured angles, then walk them to the gait
+        target over `seconds`, writing each intermediate step. Every
+        individual move is then small, and full speed across a small angle is
+        harmless.
+
+        No-op in a dry run, and skipped (with a warning) if any servo fails
+        to report -- ramping toward a pose we only half-know is worse than
+        letting the operator decide.
+        """
+        seconds = self.ramp_seconds if seconds is None else seconds
+        if self.driver is None or seconds <= 0:
+            return True
+
+        start = self.driver.measured_degrees()
+        if start is None:
+            print("  !! could not read every servo -- skipping the startup "
+                  "ramp.\n     Servos may snap to the first pose. Hold the "
+                  "robot, or fix the bus first.")
+            return False
+
+        target = self.joint_angles(self.gait.update(dt=0.0))
+        biggest = max(abs(t - s) for s, t in zip(start, target))
+
+        # Step count comes from whichever is STRICTER: the requested duration,
+        # or the cap on how far any joint may move in one command. Duration
+        # alone is not enough -- a short ramp across a wide gap still makes
+        # each increment large, and at unlimited speed a large increment is
+        # the very lurch being avoided.
+        steps = max(1,
+                    int(seconds * CONTROL_HZ),
+                    math.ceil(biggest / MAX_RAMP_STEP_DEG))
+        self._say(f"ramping to the start pose over {steps * CONTROL_DT:.1f}s "
+                  f"({steps} steps, largest joint move {biggest:.0f}deg)")
+
+        # Range starts at 0, so the FIRST command is exactly where the servos
+        # already are: torque engages against the robot's real pose before
+        # anything is asked to move.
+        for step in range(steps + 1):
+            blend = step / steps
+            self.driver.command([s + (t - s) * blend
+                                 for s, t in zip(start, target)])
+            time.sleep(CONTROL_DT)
+        return True
 
     def _read_input(self):
         if self.joystick is None or not self.joystick.connected:
@@ -171,11 +230,16 @@ class RobotController:
 
     def run(self, duration=None):
         """Run the control loop until Ctrl+C, OPTIONS, or `duration` seconds."""
+        self._print_banner()
+
+        # Before the loop's first command goes out: servos run unlimited, so
+        # close whatever gap exists between where the robot actually is and
+        # where the gait wants it, gradually.
+        self.ramp_from_measured()
+
         self.running = True
         started = time.monotonic()
         next_tick = started
-
-        self._print_banner()
 
         try:
             while self.running:
@@ -226,6 +290,13 @@ class RobotController:
         imu = "IMU on" if self.imu else "IMU off"
         print(f"\nQBi controller: {mode} | {pad} | {imu} | "
               f"{CONTROL_HZ:.0f}Hz | gait={self.gait.gait_name}")
+        if self.driver is not None and self.driver.speed:
+            # Worth shouting about: a velocity limit below what the gait
+            # demands makes the robot jitter in place instead of walking,
+            # and looks like a gait bug rather than a setting.
+            print(f"  NOTE: servo speed limited to {self.driver.speed} "
+                  f"(0 = unlimited). This SLOWS the joints and can make the "
+                  f"gait stutter.")
         print("Ctrl+C to stop\n")
 
     def _maybe_report(self):
@@ -279,6 +350,13 @@ def build_parser():
                    help="start standing instead of sitting")
     p.add_argument("--stand-height", type=float, default=150.0, metavar="MM",
                    help="body height when standing (default 150mm)")
+    p.add_argument("--speed", type=int, default=None, metavar="N",
+                   help="servo Goal_Velocity; 0 = unlimited (the default). "
+                        "A positive value SLOWS the joints and will make a "
+                        "trot stutter -- only for deliberate slow motion")
+    p.add_argument("--ramp", type=float, default=1.5, metavar="SEC",
+                   help="ease from the servos' measured pose into the gait "
+                        "over this long at startup (default 1.5, 0 disables)")
     p.add_argument("--duration", type=float, default=None, metavar="SEC",
                    help="stop automatically after this long")
     p.add_argument("--port", default=params.SERIAL_PORT)
@@ -311,8 +389,11 @@ def main(argv=None):
 
     driver = None
     if args.hardware:
-        from qbi_hardware.servo_driver import ServoDriver
-        driver = ServoDriver(port=args.port, verbose=not args.quiet)
+        from qbi_hardware.servo_driver import DEFAULT_SPEED, ServoDriver
+        driver = ServoDriver(
+            port=args.port,
+            speed=DEFAULT_SPEED if args.speed is None else args.speed,
+            verbose=not args.quiet)
         try:
             driver.open()
         except Exception as exc:
@@ -347,6 +428,7 @@ def main(argv=None):
                                  monitor=monitor,
                                  gait=args.gait,
                                  stand_height=args.stand_height,
+                                 ramp_seconds=args.ramp,
                                  verbose=not args.quiet)
     controller.manual_stride = args.stride
     controller.manual_turn = args.turn

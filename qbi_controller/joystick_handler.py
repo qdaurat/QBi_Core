@@ -50,6 +50,37 @@ BUTTONS = ("cross", "circle", "triangle", "square", "l1", "r1", "l2", "r2",
 
 AXES = ("left_x", "left_y", "right_x", "right_y")
 
+# The axes a real two-stick gamepad must have. This is the discriminator that
+# name matching alone cannot provide: a DualShock 4 presents THREE input
+# nodes -- the gamepad, a touchpad, and motion sensors -- and they all carry
+# "Wireless Controller" in the name. The touchpad also reports absolute axes
+# and buttons, so it passes every looser test, and picking it gives you a
+# device that opens cleanly and then never reports a stick moving. Only the
+# gamepad node has the RIGHT stick (ABS_RX/ABS_RY).
+REQUIRED_AXES = ("ABS_X", "ABS_Y", "ABS_RX", "ABS_RY")
+
+
+def looks_like_gamepad(dev):
+    """True if this evdev device is a two-stick gamepad.
+
+    Checked by capability, not by name, for the reason in REQUIRED_AXES.
+    """
+    if not any(hint in dev.name.lower() for hint in GAMEPAD_HINTS):
+        return False
+
+    caps = dev.capabilities()
+    if ecodes.EV_ABS not in caps or ecodes.EV_KEY not in caps:
+        return False
+
+    present = set()
+    for code, _info in caps.get(ecodes.EV_ABS, []):
+        name = ecodes.ABS.get(code)
+        if isinstance(name, (list, tuple)):
+            present.update(name)
+        elif name:
+            present.add(name)
+    return all(axis in present for axis in REQUIRED_AXES)
+
 
 class JoystickHandler:
     """Non-blocking gamepad state reader.
@@ -108,13 +139,7 @@ class JoystickHandler:
 
     @staticmethod
     def _looks_like_gamepad(dev):
-        name = dev.name.lower()
-        if not any(hint in name for hint in GAMEPAD_HINTS):
-            return False
-        # A DualShock exposes several nodes (touchpad, motion sensors); only
-        # the one carrying both sticks and face buttons is the gamepad.
-        caps = dev.capabilities()
-        return ecodes.EV_ABS in caps and ecodes.EV_KEY in caps
+        return looks_like_gamepad(dev)
 
     def _cache_axis_ranges(self, dev):
         """Record each absolute axis's real min/max for normalization."""

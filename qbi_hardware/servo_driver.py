@@ -20,6 +20,21 @@ from . import qbi_robot_parameters as params
 STEPS_PER_DEG = 4096.0 / 360.0
 CENTER_STEPS = 2048
 
+# Goal_Velocity written with every position command. On these servos 0 means
+# NO LIMIT -- run as fast as the joint can -- not "don't move".
+#
+# This was 1000 and that was a real bug: it clamped every joint to a speed
+# below what a 1.5Hz trot demands, so a servo never reached one target before
+# the next arrived. The visible result was a robot that jittered in place and
+# barely translated. Leave this at 0 unless you are deliberately slowing the
+# robot down.
+#
+# The cost of no limit is that a position command spanning a large angle is
+# executed at full speed. That matters exactly once -- the first command
+# after torque comes on -- which is why RobotController ramps from the
+# servos' MEASURED positions instead of commanding a gait pose cold.
+DEFAULT_SPEED = 0
+
 
 class ServoDriver:
     """Owns the serial bus and the degrees<->steps conversion.
@@ -30,11 +45,12 @@ class ServoDriver:
     """
 
     def __init__(self, port=params.SERIAL_PORT, baud=params.BAUD_RATE,
-                 servo_ids=None, verbose=True):
+                 servo_ids=None, speed=DEFAULT_SPEED, verbose=True):
         self.servo_ids = list(servo_ids if servo_ids is not None else params.SERVO_IDS)
         self.joint_names = params.JOINT_NAMES
         self.calib_offsets = params.CALIB_OFFSETS
         self.motor_dirs = params.MOTOR_DIRS
+        self.speed = speed
         self.verbose = verbose
 
         self.bus = FeetechQBi(port=port, baud=baud, servo_ids=self.servo_ids)
@@ -107,15 +123,34 @@ class ServoDriver:
         raw_deg = (steps - CENTER_STEPS) / STEPS_PER_DEG
         return (raw_deg - self.calib_offsets[index]) * self.motor_dirs[index]
 
-    def command(self, joint_degrees, speed=1000):
-        """Write all 12 joint angles (logical degrees) to the bus at once."""
+    def command(self, joint_degrees, speed=None):
+        """Write all 12 joint angles (logical degrees) to the bus at once.
+
+        speed is Goal_Velocity in raw units; None uses DEFAULT_SPEED (0 =
+        unlimited). Pass a positive value only to deliberately slow a move.
+        """
         if len(joint_degrees) != len(self.servo_ids):
             raise ValueError(
                 f"expected {len(self.servo_ids)} joint angles, "
                 f"got {len(joint_degrees)}")
         steps = [self.degrees_to_steps(i, d) for i, d in enumerate(joint_degrees)]
-        self.bus.sync_write_positions(self.servo_ids, steps, speed=speed)
+        self.bus.sync_write_positions(
+            self.servo_ids, steps,
+            speed=self.speed if speed is None else speed)
         return steps
+
+    def measured_degrees(self):
+        """Every servo's CURRENT position in logical degrees, read fresh.
+
+        Returns None if any servo doesn't answer -- a partial picture is
+        worse than none here, because the caller uses this to decide where
+        it is safe to start moving from.
+        """
+        states = self.read_all_states()
+        if any(state is None for state in states):
+            return None
+        return [self.steps_to_degrees(i, state.position)
+                for i, state in enumerate(states)]
 
     def _warn_clamp(self, index, requested, clamped, lo, hi):
         now = time.monotonic()

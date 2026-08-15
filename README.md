@@ -76,6 +76,18 @@ python3 -m qbi_controller.run_controller --hardware --gait walk
 
 Without a gamepad, drive open-loop with `--stride` and `--turn` (both −1..1).
 
+**Servo speed.** Joints run with `Goal_Velocity = 0`, which on these servos
+means *unlimited*, not "don't move". Anything lower cannot keep up with a
+1.5 Hz trot — a limit of 1000 made the robot jitter in place instead of
+walking. `--speed N` slows the joints deliberately; it is not a smoothing
+knob.
+
+Because speed is unlimited, `run_controller` **ramps from the servos'
+measured positions** into the gait's first pose at startup (`--ramp SEC`,
+default 1.5, `0` disables). Without it the first command after torque-on
+would execute at full speed across whatever gap exists between the robot's
+real pose and the gait's — a genuine lurch.
+
 **Gaits.** `trot` moves diagonal pairs together — fast and the default.
 `walk` is a 4-beat sequence with three feet down at all times — slow but
 stable, and what the search behavior uses. `bound` moves the front pair then
@@ -324,11 +336,12 @@ python3 -c "import cv2, numpy; print(cv2.__version__, numpy.__version__, \
 ```bash
 python3 qbi_monitor/test_monitor.py                     # safety: falls, faults, battery
 python3 qbi_controller/test_gait_engine.py              # gait math + safe ranges
+python3 qbi_controller/test_controller.py               # startup ramp, loop behaviour
 python3 qbi_behavior/test_behaviors.py                  # steering / search logic
 python3 qbi_hardware/Feetech/test_bus_direction.py      # half-duplex turnaround
 python3 qbi_hardware/dev_test_scripts/test_ik_math.py   # IK invariants
 ```
 
-84 tests, all hardware-free — no servos, no camera, no IMU. The bench scripts in
+97 tests, all hardware-free — no servos, no camera, no IMU. The bench scripts in
 [qbi_hardware/dev_test_scripts/](qbi_hardware/dev_test_scripts/) do need a
 robot attached.
