@@ -289,7 +289,7 @@ the control loop before raising it.
 ## Working on this repo
 - Run everything from the repo root.
 - Before any gait/IK/behavior/safety/bus change lands, run the six
-  hardware-free suites (97 tests) — all fast, none need a robot, camera, or
+  hardware-free suites (102 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_monitor/test_monitor.py`,
   `python3 qbi_controller/test_gait_engine.py`,

@@ -55,6 +55,9 @@ class FollowingPerson:
         self._last_report = 0.0
         self._last_bark = 0.0
         self.bark_cooldown_s = 6.0
+        # Whether we had a usable target on the previous tick, so acquiring
+        # one can be detected as an edge rather than a level.
+        self._had_target = False
 
     def run(self, duration=None):
         gait = self.controller.gait
@@ -89,9 +92,18 @@ class FollowingPerson:
         fresh = bearing is not None and age <= MAX_BEARING_AGE_S
 
         if fresh:
+            # Bark on ACQUIRING someone, not only on reaching them. The
+            # mission is "detect human -> follow -> bark", and arrival is a
+            # narrow distance band the robot may never sit in -- stand a bit
+            # too close or too far and it would approach or back off forever
+            # without ever making a sound.
+            if not self._had_target:
+                self._maybe_bark()
+            self._had_target = True
             self._lost_since = None
             stride, turn = self._pursue(bearing)
         else:
+            self._had_target = False
             stride, turn = self._handle_lost(now)
 
         self.controller.manual_stride = stride
@@ -135,14 +147,19 @@ class FollowingPerson:
         return 0.0, 0.0
 
     def _maybe_bark(self):
+        """Bark, unless we just did. Called on acquiring a target and again
+        on arriving at one; the cooldown keeps that from becoming a stutter
+        when both happen close together."""
         if not self.bark or self.voice is None:
-            return
+            return False
         now = time.monotonic()
         if now - self._last_bark < self.bark_cooldown_s:
-            return
+            return False
         self._last_bark = now
         if self.voice.bark():
             print("  -> woof")
+            return True
+        return False
 
     def _set_state(self, state):
         if state != self.state:
@@ -191,7 +208,7 @@ def build_parser():
     p.add_argument("--search-first", action="store_true",
                    help="run the looking-for-person search before following")
     p.add_argument("--bark", action="store_true",
-                   help="play the bark sound on arrival")
+                   help="bark when a person is found, and again on arrival")
     p.add_argument("--no-safety", action="store_true",
                    help="disable the safety monitor (not recommended)")
     p.add_argument("--rate", type=float, default=8.0, metavar="HZ",

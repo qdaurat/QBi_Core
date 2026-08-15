@@ -51,6 +51,20 @@ class StubVision:
         return None
 
 
+class StubVoice:
+    """Counts barks, so the trigger can be asserted without a speaker."""
+
+    def __init__(self):
+        self.barks = 0
+
+    def bark(self, force=False):
+        self.barks += 1
+        return True
+
+    def say(self, name, force=False):
+        return True
+
+
 def follow_rig(**kwargs):
     vision = StubVision()
     controller = RobotController(verbose=False)
@@ -232,6 +246,57 @@ def test_search_resets_on_a_flickering_detection():
     assert behavior._consecutive_sightings == 0, "streak should have reset"
     vision.see(offset_frac=0.0, closeness=0.2)
     assert behavior._scan_step(0.0) is False, "streak must restart from zero"
+
+
+# -- barking --------------------------------------------------------------
+
+def test_barks_on_finding_a_person():
+    """The mission is detect -> follow -> bark. Acquiring the target is the
+    trigger; waiting for arrival means a person standing slightly too close
+    or too far is never barked at."""
+    voice = StubVoice()
+    vision, controller, behavior = follow_rig(bark=True, voice=voice)
+
+    vision.see(offset_frac=0.0, closeness=0.20)   # spotted, but far away
+    behavior.step()
+    assert voice.barks == 1, "no bark on acquiring a target"
+
+
+def test_does_not_bark_every_tick():
+    voice = StubVoice()
+    vision, controller, behavior = follow_rig(bark=True, voice=voice)
+    vision.see(offset_frac=0.0, closeness=0.20)
+    settle(behavior, ticks=50)
+    assert voice.barks == 1, f"barked {voice.barks} times -- cooldown broken"
+
+
+def test_barks_again_after_losing_and_refinding():
+    voice = StubVoice()
+    vision, controller, behavior = follow_rig(bark=True, voice=voice)
+    behavior.bark_cooldown_s = 0.0        # isolate the edge from the timer
+
+    vision.see(offset_frac=0.0, closeness=0.20)
+    behavior.step()
+    vision.see_nothing()
+    settle(behavior, ticks=5)
+    vision.see(offset_frac=0.0, closeness=0.20)
+    behavior.step()
+    assert voice.barks == 2, "a re-acquired target should get its own bark"
+
+
+def test_silent_without_the_bark_flag():
+    voice = StubVoice()
+    vision, controller, behavior = follow_rig(bark=False, voice=voice)
+    vision.see(offset_frac=0.0, closeness=0.20)
+    settle(behavior, ticks=20)
+    assert voice.barks == 0
+
+
+def test_bark_survives_a_missing_voice():
+    """--bark with no speaker must not crash the follow behaviour."""
+    vision, controller, behavior = follow_rig(bark=True, voice=None)
+    vision.see(offset_frac=0.0, closeness=0.20)
+    settle(behavior, ticks=10)
 
 
 def main():

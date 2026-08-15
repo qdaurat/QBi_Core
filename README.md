@@ -342,6 +342,6 @@ python3 qbi_hardware/Feetech/test_bus_direction.py      # half-duplex turnaround
 python3 qbi_hardware/dev_test_scripts/test_ik_math.py   # IK invariants
 ```
 
-97 tests, all hardware-free — no servos, no camera, no IMU. The bench scripts in
+102 tests, all hardware-free — no servos, no camera, no IMU. The bench scripts in
 [qbi_hardware/dev_test_scripts/](qbi_hardware/dev_test_scripts/) do need a
 robot attached.
