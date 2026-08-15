@@ -45,6 +45,9 @@ def build_parser():
                    help="print just the voltage")
     p.add_argument("--test-audio", action="store_true",
                    help="play the battery alerts through the speaker and exit")
+    p.add_argument("--volume", type=int, default=None, metavar="PCT",
+                   help="set speaker volume before playing (0-100). Omitted, "
+                        "the system volume is left untouched")
     return p
 
 
@@ -52,7 +55,7 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
 
     if args.test_audio:
-        return _test_audio()
+        return _test_audio(args.volume)
 
     driver = ServoDriver(port=args.port, verbose=False)
     try:
@@ -156,8 +159,12 @@ def _exit_code(percent):
     return EXIT_OK
 
 
-def _test_audio():
-    """Play the battery alerts so you can confirm the speaker works."""
+def _test_audio(volume=None):
+    """Play the battery alerts so you can confirm the speaker works.
+
+    volume is a percentage to set first, or None to leave the system
+    volume exactly as it is.
+    """
     from .voice import Voice, missing_lines
 
     voice = Voice()
@@ -175,8 +182,14 @@ def _test_audio():
         print("\nNo speaker available -- alerts would print instead.")
         return 1
 
-    voice.set_volume(10)
-    print("\nvolume set to 10%, playing alerts...")
+    # Volume is a system-wide setting, so this leaves it alone unless asked.
+    # It used to force 10% and never restore it, which quietly made every
+    # later bark inaudible -- a diagnostic should not have that side effect.
+    if volume is not None:
+        voice.set_volume(volume)
+        print(f"\nvolume set to {volume}%, playing alerts...")
+    else:
+        print("\nplaying alerts at the current volume...")
     for line in ("battery_low", "battery_critical"):
         voice.say_and_wait(line)
         time.sleep(0.3)

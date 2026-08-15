@@ -278,6 +278,15 @@ python3 -m qbi_monitor.make_voice_lines      # generates sounds/voice/*.wav
 python3 -m qbi_monitor.check_battery --test-audio
 ```
 
+Volume is an ALSA system setting, not something the code manages:
+
+```bash
+amixer -c 2 set PCM 60%     # card looked up by name in voice.py
+sudo alsactl store          # survive a reboot
+```
+
+The diagnostics leave it alone unless you pass `--volume PCT`.
+
 Speech is generated **once, offline** — nothing runs a TTS engine during a
 fault. Drop your own recording at `sounds/voice/<name>.wav` (or `.mp3`) to
 override any line; `make_voice_lines --list` shows the names. Without audio

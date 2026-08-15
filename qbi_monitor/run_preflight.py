@@ -51,6 +51,9 @@ def build_parser():
     p.add_argument("--no-audio", action="store_true", help="skip the speaker")
     p.add_argument("--speak", action="store_true",
                    help="actually play a line through the speaker")
+    p.add_argument("--volume", type=int, default=None, metavar="PCT",
+                   help="set speaker volume before --speak (0-100). Omitted, "
+                        "the system volume is left untouched")
     p.add_argument("--port", default=params.SERIAL_PORT)
     return p
 
@@ -66,7 +69,7 @@ def main(argv=None):
     if not args.no_imu:
         _check_imu(checklist)
     if not args.no_audio:
-        _check_audio(checklist, args.speak)
+        _check_audio(checklist, args.speak, args.volume)
     if not args.no_camera:
         _check_camera(checklist)
 
@@ -221,7 +224,7 @@ def _check_imu(checklist):
         imu.stop()
 
 
-def _check_audio(checklist, speak):
+def _check_audio(checklist, speak, volume=None):
     from .voice import Voice, missing_lines
 
     voice = Voice(verbose=False)
@@ -239,7 +242,11 @@ def _check_audio(checklist, speak):
         checklist.add("speaker", PASS, f"card {voice.card}, all lines present")
 
     if speak:
-        voice.set_volume(10)
+        # Only touch the system volume when explicitly asked -- a preflight
+        # that quietly turned the speaker down to 10% and left it there made
+        # every later bark inaudible.
+        if volume is not None:
+            voice.set_volume(volume)
         voice.say_and_wait("restarting")
 
 
