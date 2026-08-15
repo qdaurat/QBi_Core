@@ -92,8 +92,7 @@ class RobotController:
             # still refreshing every joint's state ~4x/second. The monitor
             # consumes the same sample rather than issuing its own reads.
             index, state = self.driver.poll_one()
-            if self.monitor is not None:
-                self.monitor.note_servo(index, state)
+            self.on_servo_sample(index, state)
 
         if self.monitor is not None and not self._supervise():
             self.tick += 1
@@ -202,6 +201,18 @@ class RobotController:
                                  for s, t in zip(start, target)])
             time.sleep(CONTROL_DT)
         return True
+
+    def on_servo_sample(self, index, state):
+        """One servo's telemetry, once per tick from the round-robin poll.
+
+        The extension point for anything that wants to watch the servos while
+        the gait runs -- run_controller_plot subclasses this to record
+        effort-vs-position. Overrides must call super() or the safety monitor
+        stops being fed, which silently disables fall/stuck/overheat
+        detection.
+        """
+        if self.monitor is not None:
+            self.monitor.note_servo(index, state)
 
     def _read_input(self):
         if self.joystick is None or not self.joystick.connected:

@@ -159,6 +159,30 @@ def test_step_commands_twelve_angles():
     assert controller.driver.commands[-1] == angles
 
 
+def test_servo_samples_reach_the_safety_monitor():
+    """on_servo_sample is the hook run_controller_plot extends. If an
+    override forgets to call super(), the monitor silently stops being fed
+    and fall/stuck/overheat detection quietly dies."""
+    class SpyMonitor:
+        def __init__(self):
+            self.samples = 0
+
+        def note_servo(self, index, state):
+            self.samples += 1
+
+        def update(self, gait=None, now=None):
+            from qbi_monitor.safety import Verdict
+            return Verdict()
+
+    monitor = SpyMonitor()
+    controller = RobotController(driver=FakeDriver(), monitor=monitor,
+                                 ramp_seconds=0.0, verbose=False)
+    for _ in range(6):
+        controller.step()
+    assert monitor.samples == 6, (
+        f"monitor got {monitor.samples} samples over 6 ticks")
+
+
 def test_step_polls_one_servo_per_tick():
     """Round-robin telemetry: one read per tick keeps the 50Hz budget."""
     controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,

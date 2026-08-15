@@ -95,6 +95,32 @@ the rear pair — fastest, least stable.
 
 The loop is a hard 50 Hz: gamepad → gait engine → IK → servo bus.
 
+### Watching servo effort
+
+```bash
+python3 -m qbi_controller.run_controller_plot --hardware          # browser
+python3 -m qbi_controller.run_controller_plot --hardware --csv run.csv
+python3 -m qbi_controller.run_controller_plot --hardware --windows  # needs a display
+```
+
+Same gait, same loop, plus live plots of **load against joint angle** — four
+views (one per leg), three plots each. A cycling joint traces a *loop*: the
+load at a given angle differs between loading and unloading, and the enclosed
+area is energy lost to friction and backlash. Fat loop = a joint fighting
+something; comparing the same joint across legs finds the mechanically worst
+one fast.
+
+Give it ~10 s to fill in. Reading a servo costs ~3 ms so all twelve can't be
+read every tick; it round-robins a few per tick and the loops build up across
+gait cycles. `--polls-per-tick` trades control budget for sample rate, and
+the script prints the achieved loop rate so you can see the cost.
+
+| | |
+|---|---|
+| `--csv FILE` | log every sample for offline analysis |
+| `--plot-hz` | refresh rate (default 3 — rendering is expensive) |
+| `--windows` | native windows instead of the browser |
+
 ## Vision
 
 ```bash
