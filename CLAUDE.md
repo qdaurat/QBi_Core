@@ -247,17 +247,21 @@ the control loop before raising it.
 - **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°
   horizontal from the 102° diagonal spec). Run `calibrate_camera` before
   trusting anything metric.
-- **Calibration offsets are only real for the FL leg.** `CALIB_OFFSETS`
-  indices 3-11 (FR/RL/RR) are still zeros inherited from the original repo
-  and have never been validated on this robot. Walking will be uneven until
-  `qbi_factory_setup/QBi_homing_procedure.py` is run on all four legs
-  (`--legs FL` etc. does one at a time). That script solves **calib_offset
+- **All four legs have now been homed** -- `CALIB_OFFSETS` and `MOTOR_DIRS`
+  in `qbi_robot_parameters.py` hold solved values for all 12 joints (no
+  longer the inherited zeros). Re-run
+  `qbi_factory_setup/QBi_homing_procedure.py --legs <LEG>` after any servo
+  or horn swap. That script solves **calib_offset
   only** — `MOTOR_DIRS` is taken as known and never written, because a
   two-pose measurement cannot resolve motor_dir for the knee (its hardstop
   and zero pose are ~180deg apart, and +180 ≡ -180 mod 360).
-- **`MOTOR_DIRS` indices 3-11 are also unvalidated**, and homing now trusts
-  them rather than solving them. If a leg calibrates with a large
-  two-estimate disagreement, a wrong `MOTOR_DIRS` entry is a prime suspect.
+- **`MOTOR_DIRS` is the single source of truth for joint direction**, and
+  that holds only because the servos are polarity-uniform: all 12 read
+  Phase=12, and every one of their 31 EEPROM registers is identical
+  (verified 2026-08-14, `dev_test_scripts/audit_servo_eeprom.py`). Re-run
+  that audit after a servo swap. Homing trusts `MOTOR_DIRS` rather than
+  solving it, so if a leg calibrates with a large two-estimate disagreement,
+  a wrong entry there is a prime suspect.
 - **hip_aa mirrors between sides, hip_fe and knee do not.** The homing
   script flips hip_aa's hardstop targets for FR/RR. Anything else that
   hardcodes a hip_aa sign must do the same.

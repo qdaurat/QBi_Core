@@ -94,10 +94,18 @@ JOINT_NAMES = [
 ]
 JOINT_TYPES = ["hip_aa", "hip_fe", "knee"]
 
-# Indices 3-11 (FR/RL/RR legs) are inherited from the original repo and
-# have NEVER been validated against real hardware on this specific robot.
-CALIB_OFFSETS = [-1.52, 9.32, -85.74, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-MOTOR_DIRS = [1, 1, -1, 1, 1, -1, 1, -1, 1, -1, 1, -1]
+# Solved by qbi_factory_setup/QBi_homing_procedure.py on this robot.
+#
+# MOTOR_DIRS is the SINGLE place a joint's direction is decided. That is only
+# true because the servos themselves are polarity-uniform: all 12 read
+# Phase=12 (register 18), and in fact every one of their 31 EEPROM registers
+# is identical -- verified 2026-08-14 with
+# dev_test_scripts/audit_servo_eeprom.py. Re-run that audit after swapping a
+# servo, or after any tinkering with EEPROM: a servo whose Phase disagrees
+# moves direction into a second, invisible place, and a homing run will
+# silently fold the difference into CALIB_OFFSETS instead of failing.
+CALIB_OFFSETS = [-4.34, 9.32, -85.69, -4.85, 6.02, 82.35, 68.45, -86.92, 82.31, 4.25, 88.86, -84.33]
+MOTOR_DIRS = [1, 1, -1, 1, -1, 1, -1, -1, 1, 1, 1, -1]
 
 # Safe logical-degree range PER JOINT TYPE, not per-servo -- calibration
 # already normalizes every servo of a given type to the same logical

@@ -19,7 +19,7 @@ from Feetech import FeetechQBi  # noqa: E402
 from ik_solver import QBiKinematics  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
-SERVO_IDS = params.SERVO_IDS[3:6]
+SERVO_IDS = params.SERVO_IDS[0:3]
 JOINT_NAMES = params.JOINT_NAMES[3:6]
 LEG_INDEX = 0  # FL, per ik_solver.QBiKinematics.solve_leg_ik
 
