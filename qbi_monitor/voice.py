@@ -224,5 +224,6 @@ class Voice:
 
 
 def missing_lines():
-    """Alert names with no audio file yet -- what make_voice_lines produces."""
+    """Alert names with no audio file yet. Drop a .wav/.mp3 into sounds/voice/
+    named for the line to fill one in."""
     return [name for name in VOICE_LINES if resolve_line(name) is None]

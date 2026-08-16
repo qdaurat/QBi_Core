@@ -27,7 +27,7 @@ camera, a gait engine, and the servo bus.
 - **Servo bus is now the Pi's own UART**, through the custom PCB:
   `/dev/ttyAMA0` (GPIO14/15), with an SN74AHCT126 buffer level-shifting
   3.3V→5V. Its output-enable is **GPIO4** (gpiochip4, `pinctrl-rp1`), so
-  software owns the half-duplex turnaround — see `Feetech/bus_direction.py`.
+  software owns the half-duplex turnaround — see `qbi_hardware/feetech/bus_direction.py`.
   Two consequences: the bus **echoes our own transmissions** back (the Pi's
   RX taps the same wire), and `/dev/ttyAMA0` ships as a **Linux serial
   console** that must be disabled or it fights the servos:
@@ -43,9 +43,11 @@ camera, a gait engine, and the servo bus.
   applied). Mounted upside-down, so frames are rotated 180 by default.
 - **IMU**: BNO085 9-axis on the Pi's SDA/SCL header pins, I2C bus 1,
   address 0x4b (falls back to 0x4a). Installed and working. **Needs
-  `qbi_imu.run_imu --level` run once with the robot standing flat** -- the
-  board is not square to the chassis (bench measurement: 79 degrees off), so
-  fall detection is nonsense until the mounting offsets are recorded.
+  `qbi_hardware.imu.qbi_imu_view --level` run once with the robot standing
+  flat** -- the board is not square to the chassis (bench measurement: 79
+  degrees off), so the reported attitude is nonsense until the mounting
+  offsets are recorded. Nothing acts on that reading now (see
+  `qbi_monitor`), so this costs telemetry accuracy, not safety.
 - **Audio out**: USB speaker, ALSA **card 2** (`UACDemoV1.0`). Cards 0/1 are
   HDMI and there is no `~/.asoundrc`, so anything played without an explicit
   device goes to HDMI -- always resolve the card by name via
@@ -57,23 +59,47 @@ camera, a gait engine, and the servo bus.
 ## Repo layout
 ```
 QBi_Core/
-├── qbi_hardware/       servo bus, IK, geometry/calibration constants
-├── qbi_controller/     gait engine, gamepad, run_controller.py
-├── qbi_imu/            BNO085 driver + run_imu.py
-├── qbi_vision/         camera, detection, tracking, calibration
-├── qbi_behavior/       looking-for-person, following-person
-├── qbi_monitor/        safety supervision, battery, voice alerts
-├── qbi_factory_setup/  one-off servo ID assignment / homing
+├── qbi_robot_parameters.py   THE source of truth, at the ROOT (not in a package)
+├── qbi_hardware/       servo bus, IK, gait engine, IMU
+│   ├── feetech/        raw STS3215 serial protocol (lowercase!)
+│   └── imu/            BNO085 driver + qbi_imu_view.py
+├── qbi_vision/         camera, detection, tracking
+├── qbi_behavior/       teleop controller, looking-for-person, following-person
+├── qbi_monitor/        battery, servo health, voice alerts
+├── qbi_factory_setup/  one-off servo ID assignment / homing / camera calibration
+├── qbi_dev_tests/      ALL tests and bench probes — nothing else holds tests
 ├── sounds/             dog-bark.mp3 (used) + spares
 └── yolov8n.pt          stock YOLOv8-nano weights, committed
 ```
 
+### Naming and placement rules — follow these, they are not suggestions
+- **Anything runnable from bash is named `qbi_*.py`.** If it has a
+  `main(argv=None)` and an argparse CLI, it gets the prefix. Library modules
+  that are only ever imported keep bare names (`ik_solver.py`,
+  `gait_engine.py`, `servo_driver.py`, `battery.py`, `voice.py`,
+  `calibration_solver.py`, `vision_source.py`, `joystick_handler.py`).
+- **Every test or bench script goes in `qbi_dev_tests/`, never in the
+  working package.** When you write a new test, it goes there — do not put a
+  `test_*.py` next to the code it tests. These are the one exception to the
+  `qbi_` prefix rule: they keep `test_*` names and are run by path
+  (`python3 qbi_dev_tests/test_gait_engine.py`), not with `-m`.
+- **`qbi_robot_parameters.py` sits at the repo root**, so it is a plain
+  top-level module: always `import qbi_robot_parameters as params`. Never a
+  relative import — `from . import` / `from ..` for it is always wrong.
+- **Cross-package imports are absolute** (`from qbi_hardware.gait_engine
+  import GaitEngine`). Relative imports are only for siblings inside the
+  same package (`from .camera import Camera`). A `..` anywhere in this repo
+  is a bug: the packages are top-level, so it raises "attempted relative
+  import beyond top-level package".
+- Run everything from the repo root; that is what puts the root on `sys.path`.
+
 ### `qbi_hardware` — the foundation
-- `qbi_robot_parameters.py` — **the single source of truth** for serial
+- `../qbi_robot_parameters.py` — **the single source of truth** for serial
   config, link lengths, servo IDs, joint names, per-motor calibration
   offsets/directions, and per-joint-type safe ranges. Never hardcode any of
   these elsewhere; import from here. `STANDING_POSE_DEGS` /
-  `STANDING_FOOT_XYZ` at the bottom are *derived*, not hand-tuned.
+  `STANDING_FOOT_XYZ` at the bottom are *derived*, not hand-tuned. It lives
+  at the repo root, **not** inside `qbi_hardware/`.
 - `ik_solver.py` — `QBiKinematics.solve_leg_ik(x, y, z, leg_index)` returns
   `[theta1, theta2, theta3]` in degrees. Leg index 0=FL, 1=FR, 2=RL, 3=RR.
   Frame is relative to the **hip joint**: +x forward, +z up, y negative
@@ -88,41 +114,25 @@ QBi_Core/
   clamped every joint below what a 1.5Hz trot needs — the robot jittered in
   place instead of walking. Don't raise it to "smooth" anything; a limit is
   what caused the jitter.
-- `Feetech/` — raw STS3215 serial protocol. Don't bypass it.
-  `bus_direction.py` owns who is currently driving the half-duplex wire:
-  `NullDirection` (USB adapter, hardware auto-direction) vs `GpioDirection`
-  (PCB, GPIO4 drives the buffer's OE). `port_handler.py` sequences the
-  turnaround — take bus → write → `tcdrain` → optional `tx_tail_us` guard →
-  release → **swallow the echo**. The protocol layer above is transport-
-  agnostic and identical for both; only PortHandler knows which cable is in.
-  `test_bus_direction.py` — 15 tests against a fake serial + fake GPIO.
-- `dev_test_scripts/` — hardware bench tests (need a robot) plus
-  `test_ik_math.py`, which does not.
+- `feetech/` — raw STS3215 serial protocol, **lowercase** (it was `Feetech/`).
+  Don't bypass it. `bus_direction.py` owns who is currently driving the
+  half-duplex wire: `NullDirection` (USB adapter, hardware auto-direction) vs
+  `GpioDirection` (PCB, GPIO4 drives the buffer's OE). `port_handler.py`
+  sequences the turnaround — take bus → write → `tcdrain` → optional
+  `tx_tail_us` guard → release → **swallow the echo**. The protocol layer
+  above is transport-agnostic and identical for both; only PortHandler knows
+  which cable is in. `cli.py` is `python3 -m qbi_hardware.feetech.cli`.
+- `imu/` — `bno085.py` (driver) + `qbi_imu_view.py` (the readout script).
+  `imu_mounting.json` is written here by `--level` and is gitignored.
 
-### `qbi_controller`
+### `qbi_hardware` — gait
 - `gait_engine.py` — `GaitEngine.update(dt)` returns 4 `(x, y, z)` foot
   targets in the IK's hip frame. Gaits are defined by `phases` + `duty` +
   `freq`: `trot` (diagonal pairs, duty 0.5), `walk` (4-beat, duty 0.75, three
   feet down), `bound` (front pair then rear pair). Differential steering via
   `stride_for_leg()`. Pure math — no I/O, fully unit-testable.
-- `joystick_handler.py` — evdev gamepad reader on a background thread. Axis
-  ranges come from the driver's `absinfo`, because the same DualShock 4
-  reports sticks as 0..255 on some drivers and -32768..32767 on others.
-- `run_controller.py` — **the script that makes the robot move.** Fixed 50Hz
-  loop: input → gait → IK → bus. `RobotController` is also the reusable
-  class the behaviors drive.
-- `run_controller.ramp_from_measured()` — because servos run unlimited, the
-  first command after torque-on would otherwise snap across the gap between
-  the robot's real pose and the gait's. The ramp reads measured positions,
-  commands those first, then steps to the gait pose with each joint moving
-  at most `MAX_RAMP_STEP_DEG` per command. Called automatically by `run()`.
-- `test_controller.py` — 11 hardware-free tests, mostly pinning that ramp
-  down (it's a safety property otherwise only visible by watching a robot
-  lurch).
-- `test_gait_engine.py` — 14 hardware-free tests. The critical one is
-  `test_all_gaits_stay_in_safe_range`, which sweeps every gait × stride ×
-  turn × height through the IK and asserts nothing exceeds the safe ranges.
-  **Run it after any gait change.**
+  There is no `qbi_controller/` package any more — the gait engine lives in
+  `qbi_hardware/`, and the script that drives it lives in `qbi_behavior/`.
 
 ### `qbi_vision`
 - `camera.py` — GStreamer `libcamerasrc` via OpenCV, background thread that
@@ -140,67 +150,94 @@ QBi_Core/
   bbox height / frame height). Deliberately not metres.
 - `webstream.py` — stdlib MJPEG server. The Pi is headless over SSH, so
   `cv2.imshow` usually has nowhere to draw.
-- `calibrate_camera.py` — checkerboard calibration with coverage tracking.
+- `config/camera_intrinsics.yaml` — written by
+  `qbi_factory_setup/qbi_calibrate_camera.py` and read by `camera.py`. The
+  writer moved to `qbi_factory_setup`; the **file stayed here**, because the
+  reader is what needs it at runtime.
 
 ### `qbi_monitor` — safety supervision
 Composed into the controller in-process (no daemon, no IPC) and called once
 per tick. Detectors are pure logic fed plain numbers, so the whole system is
-testable without throwing the robot on the floor.
+testable without a robot.
+
+**Scope: servos and the battery pack only.** `fall_detector.py` and
+`stuck_detector.py` were deleted (2026-08-16) as overkill for the robot's
+current use — do not reintroduce them or an `imu=`/`gait=` argument to
+`SafetyMonitor`. Nothing acts on attitude any more: a robot on its side will
+keep trying to walk until a servo overheats or you stop it. The IMU is still
+read, but purely as telemetry for the status line.
 
 - `safety.py` — `SafetyMonitor` + the fault state machine. **Policy: any
   fault kills torque immediately** (no crouch, no controlled descent),
-  announces over the speaker, waits 60s, retries. Retry is *guarded* on
-  upright + still + cool, and capped at 3 attempts. `_resume_after_fault()`
-  in run_controller re-enables at the servos' MEASURED positions, never the
-  stale goal, so nothing snaps.
+  announces over the speaker, waits 60s, retries. Retry is *guarded* on the
+  servos having actually cooled below their warn threshold, and capped at 3
+  attempts. `_resume_after_fault()` in `qbi_controller_teleop` re-enables at
+  the servos' MEASURED positions, never the stale goal, so nothing snaps.
+  `SafetyMonitor.update()` takes no arguments but `now`.
 - `battery.py` — 3-minute polling, warn at 20%, **terminal halt at 10%**.
   Battery-critical is the one fault that never retries: waking every 60s to
   brown out again would drag the 2S pack below 6.0V. Thresholds require
   several consecutive reads because voltage sags under load.
-- `fall_detector.py` — total tilt from vertical (`acos(cos roll·cos pitch)`,
-  not roll/pitch separately), free-fall, impact. Every transition is
-  debounced; a bound gait spikes tilt and must not trip it.
-  `StillnessDetector` gates recovery on "nobody is holding the robot."
-- `stuck_detector.py` — fuses servo overload flags (authoritative, fast) with
-  commanded-vs-actual yaw and body motion (slower to confirm).
 - `servo_health.py` — temperature (from each servo's own
   `Max_Temperature_Limit`), fault flags, and bus dropouts. The last one
   matters: `poll_one()` swallows read errors, so a loose connector otherwise
-  just makes one leg quietly stop moving.
+  just makes one leg quietly stop moving. This is now the *only* thing that
+  can trip a non-battery fault.
 - `voice.py` — finds the USB speaker **by name** in `/proc/asound/cards`.
   ALSA's default here is HDMI, which is where the bark was silently going.
   Playback is fire-and-forget; `say_and_wait()` only for terminal messages.
-- `make_voice_lines.py` — offline pico2wave generation into `sounds/voice/`
-  (gitignored). Nothing runs TTS at runtime.
-- `run_preflight.py` / `check_battery.py` — standalone diagnostics.
-- `test_monitor.py` — 31 tests. The load-bearing ones: battery-critical never
-  retries, retry blocked while fallen/held/hot, retries are finite.
+  Nothing generates speech: drop your own `sounds/voice/<name>.wav` in.
+  Without audio the alerts just print, and nothing breaks.
+- `qbi_check_battery.py` — standalone diagnostic.
 
 ### `qbi_behavior`
+- `qbi_controller_teleop.py` — **the script that makes the robot move.**
+  Fixed 50Hz loop: input → gait → IK → bus. `RobotController` is also the
+  reusable class both behaviors drive.
+- `RobotController.ramp_from_measured()` — because servos run unlimited, the
+  first command after torque-on would otherwise snap across the gap between
+  the robot's real pose and the gait's. The ramp reads measured positions,
+  commands those first, then steps to the gait pose with each joint moving
+  at most `MAX_RAMP_STEP_DEG` per command. Called automatically by `run()`.
+- `joystick_handler.py` — evdev gamepad reader on a background thread. Axis
+  ranges come from the driver's `absinfo`, because the same DualShock 4
+  reports sticks as 0..255 on some drivers and -32768..32767 on others.
 - `vision_source.py` — runs camera+detector+tracker on a background thread at
   ~8Hz so the 50Hz gait loop never blocks on 100ms+ inference.
 - `qbi_looking_for_person.py` — sweep-and-scan search; exits 0 on finding
   someone, so it composes with `&&`.
 - `qbi_following_person.py` — proportional turn-and-approach on bearing and
   closeness, with a lost-target grace period. Optional bark.
-- `test_behaviors.py` — 16 hardware-free tests driving both behaviors from a
-  stubbed vision source, so the steering/search logic is testable without a
-  camera or a person.
+
+### `qbi_dev_tests` — every test and bench probe
+Hardware-free (run these before landing anything): `test_monitor.py`,
+`test_gait_engine.py`, `test_controller.py`, `test_behaviors.py`,
+`test_bus_direction.py`, `test_ik_math.py`.
+
+Need a robot: `test_uart_bus.py` (bus bring-up and tuning; `--gpio-only`
+works with no servos), `test_reply_on_wire.py`, `test_servos_hear_us.py`,
+`sweep_servo.py`, `hold_gpio4.py`, `test_joystick.py`,
+`test_controller_stability_probe.py`.
+
+The critical hardware-free test is `test_gait_engine.test_all_gaits_stay_in_safe_range`,
+which sweeps every gait × stride × turn × height through the IK and asserts
+nothing exceeds the safe ranges. **Run it after any gait change.**
 
 ## Conventions
 - **Units**: degrees over module boundaries and IK output; millimetres for IK
   input/geometry; steps (0-4095, center 2048) only inside `ServoDriver` and
-  the `Feetech` layer.
+  the `feetech` layer.
 - **Joint order**: `fl_hip_aa, fl_hip_fe, fl_knee, fr_*, rl_*, rr_*` — FL,
   FR, RL, RR; hip abduction/adduction, hip flex/extend, knee.
 - **Leg indices**: 0=FL, 1=FR, 2=RL, 3=RR everywhere.
-- **Runnable scripts** are named `run_*.py` (or `qbi_*.py` for behaviors) and
-  live at module top level with an `argparse` CLI and a `main(argv=None)`.
+- **Runnable scripts are named `qbi_*.py`**, live at their package's top
+  level, and have an `argparse` CLI plus a `main(argv=None)`. Tests are the
+  exception: `test_*.py`, and they all live in `qbi_dev_tests/`.
 - **Anything that can move the robot defaults to a dry run**; `--hardware`
   is opt-in. Preserve this.
-- **`--hardware` also brings up the IMU and the safety monitor.** That is
-  deliberate -- fall detection needs the IMU, so any run that can move the
-  robot gets it. `--no-imu` / `--no-safety` opt out.
+- **`--hardware` also brings up the IMU and the safety monitor.** The IMU is
+  telemetry only now (nothing in the monitor reads it), so `--no-imu` costs
+  visibility, not protection. `--no-safety` opts out of the monitor.
 - Drivers that talk to absent hardware **do not raise on construction** —
   they expose `.available` instead, so the rest of the stack stays runnable
   on a half-built robot.
@@ -237,7 +274,7 @@ the control loop before raising it.
 ## Known issues / gaps
 - **Servo bus reads are blocked by a hardware level problem (as of
   2026-08-14).** Diagnosed end to end: the loopback echo is perfect and a
-  broadcast torque pulse stiffens all 12 legs (`dev_test_scripts/
+  broadcast torque pulse stiffens all 12 legs (`qbi_dev_tests/
   test_servos_hear_us.py`), so the servos hear us and are surely replying --
   but their replies reach the Pi under the RP1's input thresholds. Replies
   are CONFIRMED present on the wire (flood A/B on the meter: 2.57V pinging a
@@ -257,12 +294,12 @@ the control loop before raising it.
   divider, pull-up to 3.3V) and move OE to GPIO17/RTS for kernel-timed
   direction.
 - **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°
-  horizontal from the 102° diagonal spec). Run `calibrate_camera` before
+  horizontal from the 102° diagonal spec). Run `qbi_factory_setup.qbi_calibrate_camera` before
   trusting anything metric.
 - **All four legs have now been homed** -- `CALIB_OFFSETS` and `MOTOR_DIRS`
   in `qbi_robot_parameters.py` hold solved values for all 12 joints (no
   longer the inherited zeros). Re-run
-  `qbi_factory_setup/QBi_homing_procedure.py --legs <LEG>` after any servo
+  `qbi_factory_setup/qbi_homing_procedure.py --legs <LEG>` after any servo
   or horn swap. That script solves **calib_offset
   only** — `MOTOR_DIRS` is taken as known and never written, because a
   two-pose measurement cannot resolve motor_dir for the knee (its hardstop
@@ -270,8 +307,9 @@ the control loop before raising it.
 - **`MOTOR_DIRS` is the single source of truth for joint direction**, and
   that holds only because the servos are polarity-uniform: all 12 read
   Phase=12, and every one of their 31 EEPROM registers is identical
-  (verified 2026-08-14, `dev_test_scripts/audit_servo_eeprom.py`). Re-run
-  that audit after a servo swap. Homing trusts `MOTOR_DIRS` rather than
+  (verified 2026-08-14 with `audit_servo_eeprom.py`, since deleted --
+  rewrite it into `qbi_dev_tests/` if you need to re-check after a servo
+  swap). Homing trusts `MOTOR_DIRS` rather than
   solving it, so if a leg calibrates with a large two-estimate disagreement,
   a wrong entry there is a prime suspect.
 - **hip_aa mirrors between sides, hip_fe and knee do not.** The homing
@@ -283,24 +321,30 @@ the control loop before raising it.
 - Battery monitoring reads servo supply voltage as a proxy; there's no
   dedicated sense line, and the reading sags under load.
 - Behaviors don't auto-switch — `--search-first` chains them manually.
-- `qbi_monitor/qbi_dashboard.py` (SSD1306 OLED) is standalone and untouched
-  by the de-ROS work.
+- **No fall, tip-over or stuck detection** (removed 2026-08-16). A robot
+  that goes over keeps trying to walk until a servo overheats. Deliberate —
+  don't add it back without being asked.
+- `test_gait_engine.test_body_only_changes_sides_with_all_four_feet_down`
+  **fails** as of commit 82914a9 — the body shifts ~8.3mm while one foot is
+  airborne against a 0.8mm budget. Pre-existing, in the gait itself, not the
+  layout: the phased sideways shift isn't confined to the all-down gaps.
 
 ## Working on this repo
 - Run everything from the repo root.
 - Before any gait/IK/behavior/safety/bus change lands, run the six
-  hardware-free suites (102 tests) — all fast, none need a robot, camera, or
+  hardware-free suites (95 tests) — all fast, none need a robot, camera, or
   IMU:
-  `python3 qbi_monitor/test_monitor.py`,
-  `python3 qbi_controller/test_gait_engine.py`,
-  `python3 qbi_controller/test_controller.py`,
-  `python3 qbi_behavior/test_behaviors.py`,
-  `python3 qbi_hardware/Feetech/test_bus_direction.py`,
-  `python3 qbi_hardware/dev_test_scripts/test_ik_math.py`.
-- `python3 qbi_hardware/dev_test_scripts/test_uart_bus.py` brings up and
-  tunes the servo bus; `--gpio-only` works with no servos attached.
-- `python3 -m qbi_monitor.run_preflight` checks every subsystem against real
-  hardware and says which one is broken.
+  `python3 qbi_dev_tests/test_monitor.py`,
+  `python3 qbi_dev_tests/test_gait_engine.py`,
+  `python3 qbi_dev_tests/test_controller.py`,
+  `python3 qbi_dev_tests/test_behaviors.py`,
+  `python3 qbi_dev_tests/test_bus_direction.py`,
+  `python3 qbi_dev_tests/test_ik_math.py`.
+- `python3 qbi_dev_tests/test_uart_bus.py` brings up and tunes the servo
+  bus; `--gpio-only` works with no servos attached.
+- **A new test goes in `qbi_dev_tests/`**, named `test_*.py`, run by path,
+  self-contained with `sys.path.insert(0, str(Path(__file__).resolve().parent.parent))`
+  at the top so it can import the packages from the repo root.
 - First hardware run of anything new: hold the robot off the ground.
 - Closing `ServoDriver` torque-disables all servos — the robot **drops**.
   `RobotController.sit_and_stop()` lowers it first.

@@ -8,19 +8,22 @@ and runs the fault state machine; the controller calls it once per tick.
 Policy in one line: **any fault kills servo torque immediately.** No crouch,
 no controlled descent -- the robot drops where it stands so it can be picked
 up. It announces itself over the speaker, waits a minute, and restarts if
-(and only if) it's upright, still, and cool. A flat battery is the one fault
-that never retries.
+(and only if) the servos have cooled. A flat battery is the one fault that
+never retries.
+
+Scope note: this watches the *servos and the pack* -- temperature, fault
+flags, bus dropouts, voltage. IMU-based fall detection and stuck detection
+were removed deliberately as overkill for the robot's current use; the
+attitude readout lives in `qbi_hardware.imu` and is telemetry only.
 """
 
 from .battery import BatteryLevel, BatteryMonitor, percent_from_voltage
-from .fall_detector import FallDetector, FallState, StillnessDetector
 from .safety import Action, SafetyMonitor, SafetyState, Verdict
 from .servo_health import ServoHealthMonitor
-from .stuck_detector import StuckDetector
 from .voice import Voice
 
 __all__ = [
-    "Action", "BatteryLevel", "BatteryMonitor", "FallDetector", "FallState",
-    "SafetyMonitor", "SafetyState", "ServoHealthMonitor", "StillnessDetector",
-    "StuckDetector", "Verdict", "Voice", "percent_from_voltage",
+    "Action", "BatteryLevel", "BatteryMonitor", "SafetyMonitor",
+    "SafetyState", "ServoHealthMonitor", "Verdict", "Voice",
+    "percent_from_voltage",
 ]

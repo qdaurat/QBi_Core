@@ -8,14 +8,14 @@ bench scripts -- goes through exactly one implementation of it.
 Frame/unit contract:
   - Callers speak LOGICAL DEGREES in ik_solver.py's convention, 12 values in
     qbi_robot_parameters.JOINT_NAMES order (FL, FR, RL, RR x aa/fe/knee).
-  - Steps (0-4095, center 2048) exist only inside this file and the Feetech
+  - Steps (0-4095, center 2048) exist only inside this file and the feetech
     package below it.
 """
 
 import time
 
-from .Feetech import FeetechQBi
-from . import qbi_robot_parameters as params
+from .feetech import FeetechQBi
+import qbi_robot_parameters as params
 
 STEPS_PER_DEG = 4096.0 / 360.0
 CENTER_STEPS = 2048

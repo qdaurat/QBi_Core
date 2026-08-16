@@ -17,7 +17,7 @@ import argparse
 import sys
 import time
 
-from qbi_controller.run_controller import RobotController, CONTROL_DT
+from qbi_behavior.qbi_controller_teleop import RobotController, CONTROL_DT
 from qbi_monitor.voice import Voice
 from qbi_vision.camera import CameraError
 from .vision_source import VisionSource
@@ -247,7 +247,7 @@ def main(argv=None):
     driver = imu = monitor = None
     if args.hardware:
         from qbi_hardware.servo_driver import ServoDriver
-        from qbi_imu.bno085 import BNO085
+        from qbi_hardware.imu.bno085 import BNO085
         from qbi_monitor.safety import SafetyMonitor
 
         driver = ServoDriver(verbose=not args.quiet)
@@ -258,17 +258,17 @@ def main(argv=None):
             vision.stop()
             return 1
 
-        # Same rule as run_controller: real servos means the IMU and the
+        # Same rule as qbi_controller_teleop: real servos means the IMU and the
         # safety monitor come up with them.
         imu = BNO085(verbose=not args.quiet)
         if imu.available:
             imu.start()
         else:
-            print("IMU unavailable -- continuing WITHOUT fall detection")
+            print("IMU unavailable -- continuing without attitude telemetry")
             imu = None
 
         if not args.no_safety:
-            monitor = SafetyMonitor(driver=driver, imu=imu, voice=voice,
+            monitor = SafetyMonitor(driver=driver, voice=voice,
                                     verbose=not args.quiet)
             if not monitor.start():
                 print("Refusing to start -- see the fault above.")
