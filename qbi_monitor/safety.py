@@ -1,4 +1,5 @@
-"""The safety supervisor: watches everything, kills torque on a fault.
+"""The safety supervisor: watches the servos and the pack, kills torque on
+a fault.
 
 Policy, as specified:
 
@@ -13,11 +14,17 @@ Two hard-won exceptions to "wait 60 seconds and restart":
 shuts down again, cycling until the cells are damaged. It is terminal.
 
 **Restart is guarded, not automatic.** Re-enabling torque flips 12 servos
-back to whatever goal they last held. If the robot is folded in a heap
-that's a violent lurch; if somebody is holding it, that's a pinch. So the
-retry waits for the robot to be upright, still, and cool -- and the
-re-enable itself goes through ServoDriver at the servos' *current measured
-positions* rather than the stale goal, so nothing snaps.
+back to whatever goal they last held, so the retry waits until the servos
+have actually cooled below their warn threshold -- 60 seconds does not cool
+a servo that tripped at its limit. The re-enable itself goes through
+ServoDriver at the servos' *current measured positions* rather than the
+stale goal, so nothing snaps.
+
+What this does NOT watch: falls, tip-overs, being picked up, and getting
+stuck. Those detectors were removed as overkill for the robot's current
+use. The IMU is still read for telemetry (see `qbi_hardware.imu`), but
+nothing here acts on attitude, so a robot on its side will keep trying to
+walk until a servo overheats or the operator stops it.
 """
 
 import time
@@ -25,9 +32,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from .battery import BatteryLevel, BatteryMonitor
-from .fall_detector import FallDetector, FallState, StillnessDetector
 from .servo_health import ServoHealthMonitor
-from .stuck_detector import StuckDetector
 from .voice import Voice
 
 
@@ -70,23 +75,18 @@ class SafetyMonitor:
     synthetic data in tests.
     """
 
-    def __init__(self, driver=None, imu=None, voice=None,
+    def __init__(self, driver=None, voice=None,
                  retry_after_s=60.0, max_retries=3,
                  battery_interval_s=180.0,
-                 enable_fall=True, enable_stuck=True,
                  enable_servo_health=True, enable_battery=True,
                  verbose=True):
         self.driver = driver
-        self.imu = imu
         self.voice = voice if voice is not None else Voice(verbose=verbose)
         self.verbose = verbose
 
         self.retry_after_s = retry_after_s
         self.max_retries = max_retries
 
-        self.fall = FallDetector() if enable_fall else None
-        self.stillness = StillnessDetector() if enable_fall else None
-        self.stuck = StuckDetector() if enable_stuck else None
         self.servos = (ServoHealthMonitor(
             joint_names=getattr(driver, "joint_names", None),
             servo_ids=getattr(driver, "servo_ids", None))
@@ -127,10 +127,8 @@ class SafetyMonitor:
         """Hand over one round-robin servo sample from the control loop."""
         if self.servos:
             self.servos.note(index, state)
-        if self.stuck:
-            self.stuck.note_servo(index, state)
 
-    def update(self, gait=None, now=None):
+    def update(self, now=None):
         """One control tick. Returns a Verdict telling the caller what to do."""
         now = now if now is not None else time.monotonic()
 
@@ -140,7 +138,7 @@ class SafetyMonitor:
         if self.state is SafetyState.RELAXED:
             return self._try_recover(now)
 
-        faults = self._collect_faults(gait, now)
+        faults = self._collect_faults(now)
         if not faults:
             return Verdict(Action.CONTINUE, self.state)
 
@@ -149,7 +147,7 @@ class SafetyMonitor:
             return self._halt(reason, faults)
         return self._relax(reason, now, faults)
 
-    def _collect_faults(self, gait, now):
+    def _collect_faults(self, now):
         """Everything currently wrong, worst first."""
         faults = []
 
@@ -166,31 +164,10 @@ class SafetyMonitor:
             elif self.battery.is_critical:
                 faults.append("battery critical")
 
-        if self.fall and self.imu:
-            sample = self.imu.sample()
-            reading = self.fall.update(sample.roll, sample.pitch,
-                                       accel=sample.accel, now=now)
-            self.stillness.update(gyro=sample.gyro, accel=sample.accel, now=now)
-            if reading.state is FallState.FALLEN:
-                faults.append(f"fallen ({reading.tilt_deg:.0f}deg from vertical)")
-            elif reading.state is FallState.AIRBORNE:
-                faults.append("picked up / free fall")
-
         if self.servos:
             report = self.servos.check(now)
             if not report.ok:
                 faults.append(report.reason)
-
-        if self.stuck and gait is not None:
-            sample = self.imu.sample() if self.imu else None
-            reading = self.stuck.update(
-                commanded_stride=_normalized(gait.stride_mm, gait.max_stride_mm),
-                commanded_turn=_normalized(gait.turn_mm, gait.max_turn_mm),
-                yaw_rate=(sample.gyro[2] if sample else None),
-                body_motion=(_body_motion(sample) if sample else None),
-                now=now)
-            if reading.stuck:
-                faults.append(f"stuck: {reading.reason}")
 
         return faults
 
@@ -242,27 +219,12 @@ class SafetyMonitor:
         self._say("guards clear, restarting servos")
         self._announce("restarting", force=True)
 
-        if self.fall:
-            self.fall.reset()
-        if self.stuck:
-            self.stuck.reset()
-
         self.state = SafetyState.RUNNING
         return Verdict(Action.CONTINUE, self.state, "recovered", resume=True)
 
     def _recovery_blockers(self, now):
         """Why it isn't safe to re-enable torque yet."""
         blockers = []
-
-        if self.fall and self.imu:
-            sample = self.imu.sample()
-            self.fall.update(sample.roll, sample.pitch, accel=sample.accel, now=now)
-            still = self.stillness.update(gyro=sample.gyro, accel=sample.accel, now=now)
-            if not self.fall.is_upright():
-                blockers.append(f"not upright ({self.fall.tilt_deg:.0f}deg)")
-            if not still:
-                # Somebody is probably holding it -- torque now would pinch.
-                blockers.append("still being moved")
 
         if self.servos and not self.servos.cooled_below_warn():
             blockers.append(f"servos still hot ({self.servos.check(now).hottest_c:.0f}C)")
@@ -290,19 +252,6 @@ class SafetyMonitor:
         parts = [f"state={self.state.value}"]
         if self.battery and self.battery.voltage:
             parts.append(f"{self.battery.voltage:.2f}V/{self.battery.percent:.0f}%")
-        if self.fall:
-            parts.append(f"tilt={self.fall.tilt_deg:.0f}deg")
         if self.servos and self.servos.temperatures:
             parts.append(f"hottest={max(self.servos.temperatures.values()):.0f}C")
         return "  ".join(parts)
-
-
-def _normalized(value_mm, max_mm):
-    """Gait command in mm back to the -1..1 the detectors expect."""
-    return 0.0 if not max_mm else max(-1.0, min(1.0, value_mm / max_mm))
-
-
-def _body_motion(sample):
-    """How much the body is being shaken, as accel deviation from 1g."""
-    magnitude = sum(component * component for component in sample.accel) ** 0.5
-    return abs(magnitude - 9.81)

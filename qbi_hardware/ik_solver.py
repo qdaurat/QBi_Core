@@ -1,16 +1,11 @@
 import math
 import time
 
-# ik_solver.py is imported two different ways across this codebase: as a
-# proper package submodule by the ROS2 gait nodes (`from .ik_solver import
-# ...`), and as a bare, sys.path-hacked top-level module by the dev/factory
-# scripts (`from ik_solver import ...`). Relative and bare imports aren't
-# both valid in the same module at once, so try relative first and fall
-# back to bare -- this keeps every existing call site working unchanged.
-try:
-    from .qbi_robot_parameters import BODY_LENGTH_MM, BODY_WIDTH_MM, HIP_LINK_MM, THIGH_MM, SHIN_MM
-except ImportError:
-    from qbi_robot_parameters import BODY_LENGTH_MM, BODY_WIDTH_MM, HIP_LINK_MM, THIGH_MM, SHIN_MM
+# qbi_robot_parameters lives at the repo root, so it is a plain top-level
+# module for everything here -- always import it absolutely, never
+# relatively. Everything is run from the repo root (python3 -m ...), which
+# is what puts it on the path.
+from qbi_robot_parameters import BODY_LENGTH_MM, BODY_WIDTH_MM, HIP_LINK_MM, THIGH_MM, SHIN_MM
 
 # --- ROBOT DIMENSIONS (mm) -- see qbi_robot_parameters.py, the source of truth ---
 L = BODY_LENGTH_MM   # Body Length -- not currently used below, kept for future whole-body work
@@ -33,7 +28,7 @@ class QBiKinematics:
          in practice (fully extended straight down: z = -(L2+L3)).
 
     OUTPUT SIGN FACTS (structural properties of the math, independent of any
-    servo's mounting -- enforced by dev_test_scripts/test_ik_math.py):
+    servo's mounting -- enforced by qbi_dev_tests/test_ik_math.py):
       theta1 (hip_aa): 0 straight down at |y|=L1; wider stance -> NEGATIVE
                        for LEFT legs, POSITIVE for right legs (theta1
                        mirrors between sides -- unlike theta2/theta3, its

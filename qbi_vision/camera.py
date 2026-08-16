@@ -17,11 +17,11 @@ import numpy as np
 
 DEFAULT_WIDTH = 1280
 DEFAULT_HEIGHT = 720
-DEFAULT_FPS = 30
+DEFAULT_FPS = 10
 
 # The camera is mounted upside-down on QBi, so frames get rotated 180 by
 # default. Pass rotate=0 if you remount it.
-DEFAULT_ROTATE = 180
+DEFAULT_ROTATE = 90
 
 # The IMX708's auto-exposure starts fully closed: the first frame off a
 # freshly opened pipeline is black, and brightness only settles after ~0.5s.
@@ -260,7 +260,7 @@ class Camera:
     def camera_matrix(self, intrinsics=None):
         """Intrinsic matrix K and distortion D.
 
-        Uses a saved calibration when one exists (see calibrate_camera.py),
+        Uses a saved calibration when one exists (see qbi_factory_setup/qbi_calibrate_camera.py),
         scaled if the capture resolution differs from the calibrated one.
         Otherwise K is estimated from the Camera Module 3 Wide's 102-degree
         diagonal FOV -- good enough to steer toward a person, not good enough
@@ -294,9 +294,9 @@ class Camera:
 
     def _load_calibration(self):
         """Saved intrinsics, or None. Imported lazily to avoid a circular
-        import (calibrate_camera imports Camera)."""
+        import (qbi_calibrate_camera imports Camera)."""
         try:
-            from .calibrate_camera import load_intrinsics
+            from qbi_factory_setup.qbi_calibrate_camera import load_intrinsics
             return load_intrinsics()
         except Exception:
             return None
