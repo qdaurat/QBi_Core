@@ -61,7 +61,6 @@ class FollowingPerson:
 
     def run(self, duration=None):
         gait = self.controller.gait
-        gait.set_gait("trot")
         gait.set_stand(True)
 
         started = time.monotonic()

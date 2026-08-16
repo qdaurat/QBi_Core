@@ -248,13 +248,87 @@ def test_healthy_servos_clear_the_strain_signal():
 
 # -- servo health ---------------------------------------------------------
 
-def test_overheating_servo_is_reported():
-    health = ServoHealthMonitor(joint_names=[f"j{i}" for i in range(3)])
+def hot_monitor(**kwargs):
+    health = ServoHealthMonitor(joint_names=[f"j{i}" for i in range(3)],
+                               **kwargs)
     health.max_temp_c, health.warn_temp_c, health.stop_temp_c = 70, 55, 65
-    health.note(0, StubServoState(temperature=68))
-    report = health.check()
+    return health
+
+
+def test_a_temperature_spike_is_not_a_fault():
+    """The reason the sustain exists. These servos spike under load -- a
+    hard step, a leg catching on carpet -- and killing torque on a transient
+    drops the robot on the floor for nothing."""
+    health = hot_monitor()
+    health.note(0, StubServoState(temperature=68), now=0.0)
+
+    report = health.check(now=1.0)
+    assert report.ok, f"faulted on a 1s spike: {report.reason}"
+    assert "j0" in report.hot, "a spike should still warn"
+
+    # ...and it cools back down before the sustain window elapses.
+    health.note(0, StubServoState(temperature=50), now=30.0)
+    assert health.check(now=200.0).ok, "faulted after it had already cooled"
+
+
+def test_sustained_overheating_still_kills():
+    """Relaxed, not removed: hold at the threshold and torque still dies."""
+    health = hot_monitor()
+    health.note(0, StubServoState(temperature=68), now=0.0)
+    health.check(now=0.0)                     # starts the clock
+
+    just_under = health.overheat_sustain_s - 1.0
+    assert health.check(now=just_under).ok, "tripped early"
+
+    report = health.check(now=health.overheat_sustain_s + 0.1)
     assert not report.ok
     assert "j0" in report.overheating
+    assert "min over" in report.reason, report.reason
+
+
+def test_flickering_at_the_threshold_still_trips():
+    """The failure mode a naive sustain rule introduces: a servo parked
+    exactly on the limit wobbles a degree either side, resets its countdown
+    every time, and cooks indefinitely without ever faulting."""
+    health = hot_monitor()
+    now = 0.0
+    while now < health.overheat_sustain_s + 5.0:
+        # 65 is the threshold; 64 dips under it but is within sensor noise.
+        health.note(0, StubServoState(temperature=65 if int(now) % 2 else 64),
+                    now=now)
+        report = health.check(now=now)
+        now += 1.0
+    assert not report.ok, "flickering on the threshold never tripped"
+    assert "j0" in report.overheating
+
+
+def test_real_cooling_clears_the_countdown():
+    """The flip side of the hysteresis: a servo that genuinely cools must
+    get its full window back, not stay armed from an earlier spike."""
+    health = hot_monitor()
+
+    def run_until(end, temperature, now):
+        """Poll the way the control loop does, once a second."""
+        report = None
+        while now < end:
+            health.note(0, StubServoState(temperature=temperature), now=now)
+            report = health.check(now=now)
+            now += 1.0
+        return report, now
+
+    # Hot for a while, genuinely cools, then goes hot again.
+    _, now = run_until(60.0, 68, 0.0)
+    _, now = run_until(now + 30.0, 58, now)
+    reheated_at = now
+    report, now = run_until(reheated_at + health.overheat_sustain_s - 5.0,
+                            68, now)
+    assert report.ok, (
+        "the countdown did not restart after the servo actually cooled -- "
+        "it is still armed from the earlier spike")
+
+    report, _ = run_until(reheated_at + health.overheat_sustain_s + 5.0,
+                          68, now)
+    assert not report.ok, "a full sustained window after reheating did not trip"
 
 
 def test_fault_flags_are_surfaced():
@@ -416,9 +490,13 @@ def test_retry_blocked_while_servos_are_hot():
     monitor.servos.note(0, StubServoState(temperature=68))
 
     now = 1.0
-    for _ in range(40):
-        monitor.update(gait=StubGait(), now=now)
-        now += 0.02
+    monitor.update(gait=StubGait(), now=now)
+    assert monitor.state is not SafetyState.RELAXED, (
+        "torque died on the first hot reading -- the sustain window is "
+        "supposed to ride out spikes")
+
+    now += monitor.servos.overheat_sustain_s + 1.0
+    monitor.update(gait=StubGait(), now=now)
     assert monitor.state is SafetyState.RELAXED
 
     verdict = monitor.update(gait=StubGait(), now=now + 120.0)

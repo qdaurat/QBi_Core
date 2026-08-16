@@ -9,7 +9,6 @@ Gamepad (optional -- without one, use --stride/--turn to drive open-loop):
     left stick Y   forward / backward
     right stick X  turn
     CROSS          stand / sit toggle
-    SQUARE         trot      TRIANGLE  walk      CIRCLE  bound
     OPTIONS        relax (torque off) and quit
 
 The loop is a fixed 50Hz: joystick -> gait engine -> IK -> servo bus.
@@ -23,7 +22,7 @@ import time
 
 from qbi_hardware.ik_solver import QBiKinematics
 from qbi_hardware import qbi_robot_parameters as params
-from .gait_engine import GaitEngine
+from .gait_engine import GaitEngine, SWING_ORDER
 
 CONTROL_HZ = 50.0
 CONTROL_DT = 1.0 / CONTROL_HZ
@@ -38,7 +37,8 @@ class RobotController:
     """Ties gamepad + gait engine + IK + servo bus into one 50Hz loop."""
 
     def __init__(self, driver=None, joystick=None, imu=None, monitor=None,
-                 gait="trot", stand_height=150.0, ramp_seconds=1.5,
+                 stand_height=150.0, body_shift_y_mm=None,
+                 stance_x_offset_mm=None, ramp_seconds=1.5,
                  verbose=True):
         self.driver = driver          # None => dry run
         self.joystick = joystick      # None => no gamepad
@@ -47,7 +47,12 @@ class RobotController:
         self.verbose = verbose
 
         self.ik = QBiKinematics()
-        self.gait = GaitEngine(gait=gait, stand_height_mm=stand_height)
+        gait_kwargs = {}
+        if body_shift_y_mm is not None:
+            gait_kwargs['body_shift_y_mm'] = body_shift_y_mm
+        if stance_x_offset_mm is not None:
+            gait_kwargs['stance_x_offset_mm'] = stance_x_offset_mm
+        self.gait = GaitEngine(stand_height_mm=stand_height, **gait_kwargs)
         # Seconds spent easing from the servos' measured pose to the gait's
         # first pose at startup. See ramp_from_measured().
         self.ramp_seconds = ramp_seconds
@@ -226,13 +231,6 @@ class RobotController:
             standing = self.gait.toggle_stand()
             self._say("standing up" if standing else "sitting down")
 
-        for button, gait_name in (("square", "trot"),
-                                  ("triangle", "walk"),
-                                  ("circle", "bound")):
-            if self.joystick.was_pressed(button) and self.gait.gait_name != gait_name:
-                self.gait.set_gait(gait_name)
-                self._say(f"gait -> {gait_name}")
-
         if self.joystick.was_pressed("options"):
             self._say("OPTIONS pressed -- stopping")
             self.running = False
@@ -300,7 +298,16 @@ class RobotController:
         pad = "gamepad" if (self.joystick and self.joystick.connected) else "no gamepad"
         imu = "IMU on" if self.imu else "IMU off"
         print(f"\nQBi controller: {mode} | {pad} | {imu} | "
-              f"{CONTROL_HZ:.0f}Hz | gait={self.gait.gait_name}")
+              f"{CONTROL_HZ:.0f}Hz | walk")
+        # Sign is easy to get backwards, so spell the direction out rather
+        # than printing a signed number: NEGATIVE plants the feet behind the
+        # hip axis (body sits forward over them), POSITIVE plants them ahead.
+        offset = self.gait.stance_x_offset_mm
+        where = "behind" if offset < 0 else "ahead of"
+        print(f"  stance: feet {abs(offset):.0f}mm {where} the hip axis, "
+              f"body sways +-{self.gait.body_shift_y_mm:.0f}mm sideways")
+        print(f"  swing order: {' -> '.join(SWING_ORDER)} "
+              f"at {self.gait.frequency:g}Hz")
         if self.driver is not None and self.driver.speed:
             # Worth shouting about: a velocity limit below what the gait
             # demands makes the robot jitter in place instead of walking,
@@ -316,7 +323,7 @@ class RobotController:
             return
         self._last_report = now
 
-        line = (f"[{self.tick:6d}] {self.gait.gait_name:<5s} "
+        line = (f"[{self.tick:6d}] "
                 f"{'stand' if self.gait.standing else 'sit  '} "
                 f"h={self.gait.body_height_mm:5.1f}mm "
                 f"stride={self.gait.stride_mm:+6.1f} "
@@ -348,7 +355,6 @@ def build_parser():
                    help="seconds to stay relaxed after a fault (default 60)")
     p.add_argument("--max-retries", type=int, default=3,
                    help="give up after this many faults (default 3)")
-    p.add_argument("--gait", default="trot", choices=("trot", "walk", "bound"))
     p.add_argument("--joystick", metavar="PATH", default=None,
                    help="force a specific /dev/input/eventN")
     p.add_argument("--no-joystick", action="store_true",
@@ -361,11 +367,23 @@ def build_parser():
                    help="start standing instead of sitting")
     p.add_argument("--stand-height", type=float, default=150.0, metavar="MM",
                    help="body height when standing (default 150mm)")
+    p.add_argument("--body-shift-y-mm", type=float, default=10, metavar="MM",
+                   help="how far the body leans sideways, away from "
+                        "whichever foot is lifting. This is what buys a "
+                        "stability margin -- a centred CoM sits exactly ON "
+                        "every support triangle boundary, so some motion is "
+                        "mandatory. 16mm measures +10mm of margin; 0 "
+                        "disables it")
+    p.add_argument("--stance-x-offset-mm", type=float, default=27,
+                   metavar="MM", help="where each foot plants relative to "
+                        "its hip_aa axis (+forward). Default -15 puts them "
+                        "behind the hips so the support polygon centres on "
+                        "the CoM, which sits 18mm back")
     p.add_argument("--speed", type=int, default=None, metavar="N",
                    help="servo Goal_Velocity; 0 = unlimited (the default). "
                         "A positive value SLOWS the joints and will make a "
                         "trot stutter -- only for deliberate slow motion")
-    p.add_argument("--ramp", type=float, default=1.5, metavar="SEC",
+    p.add_argument("--ramp", type=float, default=0.0, metavar="SEC",
                    help="ease from the servos' measured pose into the gait "
                         "over this long at startup (default 1.5, 0 disables)")
     p.add_argument("--duration", type=float, default=None, metavar="SEC",
@@ -437,8 +455,9 @@ def main(argv=None):
 
     controller = RobotController(driver=driver, joystick=joystick, imu=imu,
                                  monitor=monitor,
-                                 gait=args.gait,
                                  stand_height=args.stand_height,
+                                 body_shift_y_mm=args.body_shift_y_mm,
+                                 stance_x_offset_mm=args.stance_x_offset_mm,
                                  ramp_seconds=args.ramp,
                                  verbose=not args.quiet)
     controller.manual_stride = args.stride

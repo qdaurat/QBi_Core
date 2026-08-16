@@ -228,7 +228,6 @@ def build_parser():
     p.add_argument("--hardware", action="store_true",
                    help="drive the real servos (without it there is no "
                         "telemetry to plot)")
-    p.add_argument("--gait", default="trot", choices=("trot", "walk", "bound"))
     p.add_argument("--stride", type=float, default=0.5, metavar="X",
                    help="open-loop forward speed -1..1 (default 0.5)")
     p.add_argument("--turn", type=float, default=0.0, metavar="X")
@@ -300,7 +299,7 @@ def main(argv=None):
 
     controller = InstrumentedController(
         driver=driver, joystick=None, imu=imu, monitor=monitor,
-        gait=args.gait, history=history,
+        history=history,
         polls_per_tick=args.polls_per_tick, csv_writer=csv_writer,
         verbose=False)
     controller.manual_stride = args.stride
@@ -321,7 +320,7 @@ def main(argv=None):
     else:
         print("\nShowing four native windows.")
 
-    print(f"gait={args.gait} stride={args.stride} "
+    print(f"stride={args.stride} "
           f"polls/tick={args.polls_per_tick} plot={args.plot_hz:g}Hz")
     print("Ctrl+C to stop.\n")
 

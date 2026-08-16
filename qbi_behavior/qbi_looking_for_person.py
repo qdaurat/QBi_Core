@@ -54,7 +54,6 @@ class LookingForPerson:
         Returns True if a person was found.
         """
         gait = self.controller.gait
-        gait.set_gait("walk")   # slow and stable; we're looking, not racing
         gait.set_stand(True)
 
         started = time.monotonic()

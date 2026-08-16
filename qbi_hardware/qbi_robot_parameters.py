@@ -79,11 +79,31 @@ BUS_RETURN_DELAY = 250
 # math, not something that depends on L1/L2/L3 being accurate). It DOES
 # matter once real foot-position/IK-driven motion needs to be accurate
 # (walking, the accuracy square test) -- update these before trusting that.
-BODY_LENGTH_MM = 170.0
-BODY_WIDTH_MM = 85.0
+BODY_LENGTH_MM = 185.0
+BODY_WIDTH_MM = 73.0
 HIP_LINK_MM = 42.0
 THIGH_MM = 90.0
 SHIN_MM = 101.7
+
+# BODY_LENGTH_MM / BODY_WIDTH_MM are measured HIP_AA AXIS TO HIP_AA AXIS --
+# front axis to rear axis, and left axis to right axis. Not chassis edges,
+# and not foot spacing: feet move with leg pose, so they are not a fixed
+# geometric fact, whereas the four hip_aa axes are. Everything in
+# ik_solver.py is expressed relative to the hip joint, which IS that axis.
+
+# Centre of mass in the body frame, measured in CAD at the standing pose:
+# +x forward, +y left, origin at the centre of the hip_aa rectangle.
+#
+# Measured two independent ways, which agree: 110.5mm behind the FRONT
+# hip_aa axis (= 92.5 - 110.5 = -18.0 from centre), and 18mm behind body
+# centre directly. That agreement also confirms BODY_LENGTH_MM = 185.
+#
+# This is what sets GaitEngine.stance_x_offset_mm: planting the feet the
+# same distance behind the hips centres the support polygon ON the CoM, so
+# all four legs get equal margin instead of the front pair being starved.
+# Re-measure after moving the battery, Pi, or camera -- those are the heavy
+# parts and they dominate this number.
+COM_OFFSET_MM = (-18.0, 0.0)
 
 SERVO_IDS = [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43]
 JOINT_NAMES = [
