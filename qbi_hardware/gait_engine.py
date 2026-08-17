@@ -3,8 +3,13 @@
 Produces foot targets in the frame ik_solver.QBiKinematics.solve_leg_ik
 expects: (x, y, z) in mm, relative to that leg's HIP JOINT, where
   x: + forward
-  y: - outboard for LEFT legs (FL/RL), + outboard for RIGHT legs (FR/RR)
+  y: + LEFT, for every leg alike -- a body-frame direction, not a per-leg
+     "outboard" one, so outboard is +y on FL/RL and -y on FR/RR
   z: + up, so a foot on the ground is negative
+
+That frame is REP-103 right-handed (x cross y = z). It is NOT the mirrored
+one this engine used to emit, where y meant "outboard" and so pointed
+opposite ways on the two sides.
 
 update() returns a list of 4 (x, y, z) tuples indexed by the leg convention
 used everywhere else in this repo: 0=FL, 1=FR, 2=RL, 3=RR.
@@ -159,10 +164,11 @@ class GaitEngine:
         # polygon on it exactly. This is an ABSOLUTE foot position in the
         # IK's hip frame, not an adjustment relative to any other pose:
         # solve_leg_ik(x=-18, ...) puts the foot 18.00mm behind the hip_aa
-        # axis, verified by running its own forward kinematics back. In
-        # particular it is NOT measured from STANDING_FOOT_XYZ -- that is a
-        # midpoint-of-safe-range bench pose at z=-135.6 that the gait never
-        # visits, and nothing here reads it.
+        # axis, verified by running its own forward kinematics back -- not
+        # an adjustment relative to some other "standing" reference pose.
+        # (There used to be a derived STANDING_FOOT_XYZ in
+        # qbi_robot_parameters that looked like it ought to be that
+        # reference and never was; it has since been deleted.)
         self.stance_x_offset_mm = (stance_x_offset_mm
                                    if stance_x_offset_mm is not None
                                    else params.COM_OFFSET_MM[0])
@@ -395,14 +401,17 @@ class GaitEngine:
             x, z = self._foot_xz(leg, self.stride_for_leg(leg),
                                  step_height, ground_z, setback)
             # The SAME offset on every leg is what translates the body
-            # sideways -- no per-leg branching. y is mirrored (negative
-            # outboard on the left, positive on the right), so adding a
-            # positive value tucks the left legs in and splays the right
-            # ones out, which is the body moving LEFT. That mirrored
-            # convention has caused two real bugs in this repo, so
+            # sideways -- no per-leg branching.
+            #
+            # It SUBTRACTS because these targets are foot positions in the
+            # HIP frame, and body_shift_mm describes the BODY. Moving the
+            # body 16mm left while the feet stay planted leaves each foot
+            # 16mm further right of its own hip, and right is -y. Getting
+            # this backwards splays the feet instead of leaning the body,
+            # which has caused two real bugs in this repo, so
             # test_body_shift_moves_the_body_not_the_feet pins it down.
-            y = -self.stance_width if leg in LEFT_LEGS else self.stance_width
-            targets.append((x, y + shift_y, z))
+            y = self.stance_width if leg in LEFT_LEGS else -self.stance_width
+            targets.append((x, y - shift_y, z))
         return targets
 
     def _foot_xz(self, leg, stride, step_height, ground_z, setback=0.0):

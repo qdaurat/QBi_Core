@@ -1,4 +1,5 @@
-"""FeetechQBi: the QBi-facing driver for a bus of STS3215 servos.
+""" inspired from Hello Robot's stretch4_body repos: 
+https://github.com/hello-robot/stretch4_body/tree/main/stretch4_body/core/feetech
 
 Combines what Hello Robot splits into a per-servo wrapper + a bus/chain
 manager -- QBi's 12 servos are homogeneous and always used together, so
@@ -7,12 +8,7 @@ ProtocolPacketHandler pair and exposes register access *by name*
 ("Present_Position", "Goal_Velocity", ...) looked up directly in table.py,
 so every register this code touches is grep-able straight back to the
 datasheet-derived source of truth instead of a locally hand-picked
-ADDR_* constant.
-
-Knows about servo IDs and registers only -- no concept of legs, joints,
-degrees, or calibration. That mapping lives in hardware_node.py, which is
-the one QBi-specific consumer of this driver.
-"""
+ADDR_* constant."""
 
 from dataclasses import dataclass
 

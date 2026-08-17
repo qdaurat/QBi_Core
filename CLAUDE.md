@@ -97,20 +97,34 @@ QBi_Core/
 - `../qbi_robot_parameters.py` — **the single source of truth** for serial
   config, link lengths, servo IDs, joint names, per-motor calibration
   offsets/directions, and per-joint-type safe ranges. Never hardcode any of
-  these elsewhere; import from here. `STANDING_POSE_DEGS` /
-  `STANDING_FOOT_XYZ` at the bottom are *derived*, not hand-tuned. It lives
-  at the repo root, **not** inside `qbi_hardware/`.
+  these elsewhere; import from here. It lives at the repo root, **not**
+  inside `qbi_hardware/`.
 - `ik_solver.py` — `QBiKinematics.solve_leg_ik(x, y, z, leg_index)` returns
   `[theta1, theta2, theta3]` in degrees. Leg index 0=FL, 1=FR, 2=RL, 3=RR.
-  Frame is relative to the **hip joint**: +x forward, +z up, y negative
-  outboard for left legs and positive outboard for right legs. Unreachable
-  targets are projected/clamped, never raised.
+  Frame is relative to the **hip joint** and is **REP-103 right-handed**:
+  **+x forward, +y LEFT, +z up**. y is a body direction, the same for all
+  four legs — *not* a per-leg "outboard" one — so outboard is +y on FL/RL
+  and −y on FR/RR. Unreachable targets are projected/clamped, never raised.
+  **Each theta is a right-hand-rule rotation about a fixed body axis**, the
+  same axis on both sides (so it maps straight onto a URDF):
+  `theta1` hip_aa about **+x** (0 = hip link horizontal, foot straight down
+  at |y|=L1; wider stance is **+** on the left legs, **−** on the right);
+  `theta2` hip_fe about **+y**, 0 = thigh straight down, **backward
+  positive**; `theta3` knee about **+y** relative to the thigh, 0 = leg
+  straight, structurally **≤ 0** (knees-back build, so the shin only folds
+  forward), reaching −180 at a full fold.
+  This replaced a left-handed frame (y positive to the *right*) in which
+  `theta2` counted forward as positive while `theta3` counted forward as
+  negative. The rewrite flipped `theta1` and `theta2`; `theta3` was already
+  right. `MOTOR_DIRS` for hip_aa and hip_fe flipped to match, so the
+  physical robot and `CALIB_OFFSETS` are **unchanged** — no re-homing.
 - `servo_driver.py` — `ServoDriver`, the ROS-free replacement for the old
   `hardware_node`. Owns the bus and the degrees↔steps conversion (safe-range
   clamp → motor direction → calibration offset → steps). Context manager;
   `__exit__` torque-disables. Round-robin `poll_one()` refreshes one servo
   per tick to stay within the 50Hz budget.
-  **`DEFAULT_SPEED = 0` means UNLIMITED**, not stopped. It was 1000, which
+  **`params.SERVO_SPEED = 0` means UNLIMITED**, not stopped (it was
+  `servo_driver.DEFAULT_SPEED` before moving into params). It was 1000, which
   clamped every joint below what a 1.5Hz trot needs — the robot jittered in
   place instead of walking. Don't raise it to "smooth" anything; a limit is
   what caused the jitter.
@@ -312,9 +326,13 @@ the control loop before raising it.
   swap). Homing trusts `MOTOR_DIRS` rather than
   solving it, so if a leg calibrates with a large two-estimate disagreement,
   a wrong entry there is a prime suspect.
-- **hip_aa mirrors between sides, hip_fe and knee do not.** The homing
-  script flips hip_aa's hardstop targets for FR/RR. Anything else that
-  hardcodes a hip_aa sign must do the same.
+- **hip_aa's *hardstop targets* mirror between sides, hip_fe's and knee's
+  do not.** The homing script flips hip_aa's targets for FR/RR
+  (`hardstop_mirrors_between_sides()`). Note what mirrors: not the angle
+  convention — that is one right-handed frame for the whole robot — but the
+  hardstop's physical *location*, because hip_aa's stops sit at the
+  wide/narrow stance extremes and "outboard" points opposite ways on the two
+  sides. hip_fe and knee swing fore/aft, which both sides agree on.
 - `THIGH_MM`/`SHIN_MM` (90/101.7) are not re-measured for the current leg
   build. Doesn't affect calibration, does affect IK accuracy when walking.
 - No obstacle avoidance. The follow behavior will walk into furniture.
@@ -332,7 +350,7 @@ the control loop before raising it.
 ## Working on this repo
 - Run everything from the repo root.
 - Before any gait/IK/behavior/safety/bus change lands, run the six
-  hardware-free suites (95 tests) — all fast, none need a robot, camera, or
+  hardware-free suites (96 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_dev_tests/test_monitor.py`,
   `python3 qbi_dev_tests/test_gait_engine.py`,

@@ -1,5 +1,8 @@
-"""Manual servo diagnostics: relax / lock / unlock / pid / scan / battery /
+"""Manual servo diagnostics: relax / lock / unlock / pid / scan /
 state / limits / mode / phase.
+
+Battery reads live in qbi_monitor.qbi_check_battery instead -- it uses the
+calibration-aware ServoDriver and the real low/critical thresholds.
 
 Run directly:
 
@@ -87,20 +90,6 @@ def _cli_scan(driver, args):
         print(f"Found servo id {servo_id}")
 
 
-def _cli_battery(driver, args):
-    state = driver.read_state(args.id)
-    if state is None:
-        print(f"Error: could not read from servo {args.id}. Is the E-Stop ON?")
-        return
-    volts = state.voltage
-    percent = 0 if volts <= 6.6 else 100 if volts >= 8.4 else int((volts - 6.6) / (8.4 - 6.6) * 100)
-    bar_len = int(percent / 5)
-    bar = "#" * bar_len + "-" * (20 - bar_len)
-    print(f"Battery Status: {volts}V  [{bar}]  {percent}%")
-    if volts < 7.0:
-        print("WARNING: LOW BATTERY - CHARGE NOW")
-
-
 def _cli_state(driver, args):
     state = driver.read_state(args.id)
     if state is None:
@@ -125,9 +114,6 @@ def main():
     pid_parser.add_argument("--p", type=int, default=None)
     pid_parser.add_argument("--d", type=int, default=None)
     pid_parser.add_argument("--i", type=int, default=None)
-
-    battery_parser = sub.add_parser("battery", help="Read battery voltage off a servo")
-    battery_parser.add_argument("--id", type=int, default=11)  # fl_hip_aa; see qbi_robot_parameters.SERVO_IDS
 
     state_parser = sub.add_parser("state", help="Dump position/velocity/load/voltage/temp for one servo")
     state_parser.add_argument("id", type=int)
@@ -157,8 +143,6 @@ def main():
             _cli_scan(driver, args)
         elif args.command == "pid":
             _cli_pid(driver, args)
-        elif args.command == "battery":
-            _cli_battery(driver, args)
         elif args.command == "state":
             _cli_state(driver, args)
         elif args.command == "limits":

@@ -21,7 +21,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from qbi_behavior.qbi_controller_teleop import RobotController  # noqa: E402
-from qbi_hardware.servo_driver import DEFAULT_SPEED  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
 
@@ -31,7 +30,7 @@ class FakeDriver:
     def __init__(self, measured=None, unreadable=False):
         self.servo_ids = list(params.SERVO_IDS)
         self.joint_names = params.JOINT_NAMES
-        self.speed = DEFAULT_SPEED
+        self.speed = params.SERVO_SPEED
         self.commands = []
         self.polls = 0
         self._measured = measured
@@ -68,8 +67,11 @@ def biggest_step(commands):
 
 def test_speed_defaults_to_unlimited():
     """0 means no limit on these servos. A positive default silently
-    throttles every joint below what a trot needs."""
-    assert DEFAULT_SPEED == 0
+    throttles every joint below what a trot needs.
+
+    Lives in qbi_robot_parameters now (it used to be servo_driver's own
+    DEFAULT_SPEED constant), so this is also what pins the rename."""
+    assert params.SERVO_SPEED == 0
 
 
 # -- the startup ramp -----------------------------------------------------

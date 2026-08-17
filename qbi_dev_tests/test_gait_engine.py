@@ -23,6 +23,14 @@ from qbi_hardware.gait_engine import (  # noqa: E402
 from qbi_hardware.ik_solver import QBiKinematics  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
+# NOTE: safe_range_deg is deliberately NOT imported here. It lives in
+# qbi_hardware.servo_driver (qbi_robot_parameters is data only), and that
+# module imports pyserial. Nothing in this suite needs a serial port, so the
+# one test that wants the lookup imports it locally -- the same lazy-import
+# pattern qbi_controller_teleop uses for every hardware dependency, and what
+# keeps this file runnable on a machine that has never had pyserial
+# installed.
+
 
 def settled(stride=0.0, turn=0.0, height=150.0, standing=True, ticks=400,
             body_shift_y_mm=0.0, stance_x_offset_mm=0.0):
@@ -62,14 +70,19 @@ def test_standing_reaches_commanded_height():
         assert abs(z + 150.0) < 1.0, f"leg {leg} never reached ground at -150 (got {z})"
 
 
-def test_left_and_right_y_signs_mirror():
-    """y must be negative outboard for left legs, positive for right --
-    the sign convention ik_solver.solve_leg_ik documents."""
+def test_feet_plant_outboard_in_a_left_positive_frame():
+    """y is +LEFT for every leg (the REP-103 frame ik_solver documents), so
+    feet planted outboard means POSITIVE y on FL/RL and NEGATIVE on FR/RR.
+
+    This is the assertion that catches the frame being mirrored back: under
+    the old outboard-means-negative convention every sign here was inverted,
+    and feeding those targets to the current IK splays the legs into the
+    hip_aa clamp rather than standing on them."""
     for leg, (x, y, z) in enumerate(settled().update(dt=0.02)):
         if leg in LEFT_LEGS:
-            assert y < 0, f"left leg {leg} has y={y}, expected negative"
+            assert y > 0, f"left leg {leg} has y={y}, expected positive (outboard is +y on the left)"
         else:
-            assert y > 0, f"right leg {leg} has y={y}, expected positive"
+            assert y < 0, f"right leg {leg} has y={y}, expected negative (outboard is -y on the right)"
 
 
 def test_stationary_marches_in_place():
@@ -288,11 +301,13 @@ def test_foot_rises_straight_up_when_standing_still():
 
 def test_stance_offset_is_absolute_not_relative_to_a_bench_pose():
     """The offset is a position in the IK's hip frame: -18 means the foot
-    lands 18mm behind the hip_aa axis, full stop.
+    lands 18mm behind the hip_aa axis, full stop -- not an adjustment
+    relative to some other "standing" reference pose.
 
-    Worth pinning because STANDING_FOOT_XYZ (a midpoint-of-safe-range bench
-    pose, x=+8.3mm at z=-135.6) looks like it ought to be the reference and
-    is not -- the gait never visits it and nothing here reads it.
+    The round-trip below is the real content: it re-derives the foot's x
+    from the solved joint angles using an FK written out longhand, so a
+    frame or sign change anywhere between the gait engine and the IK shows
+    up here as a wrong distance rather than as a robot that leans.
     """
     ik = QBiKinematics()
     engine = settled(stride=0.0, turn=0.0, ticks=1200,
@@ -301,9 +316,13 @@ def test_stance_offset_is_absolute_not_relative_to_a_bench_pose():
     assert abs(x - (-18.0)) < 1e-6, f"commanded x was {x}, expected -18"
 
     # Round-trip it through the IK and back out with forward kinematics.
+    # Both links hang straight down at zero and swing BACKWARD (-x) as their
+    # angle goes positive, and the knee is relative to the thigh -- so the
+    # shin's absolute angle is t2 + t3, and the whole thing is negated
+    # relative to the pre-REP-103 form of this formula.
     t1, t2, t3 = (math.radians(a) for a in ik.solve_leg_ik(x, y, z, FL))
-    fk_x = (params.THIGH_MM * math.sin(t2)
-            + params.SHIN_MM * math.sin(t2 - t3))
+    fk_x = -(params.THIGH_MM * math.sin(t2)
+             + params.SHIN_MM * math.sin(t2 + t3))
     assert abs(fk_x - (-18.0)) < 1e-6, (
         f"IK/FK round-trip put the foot at {fk_x:.3f}mm, not -18mm -- the "
         f"frame is not what the offset assumes")
@@ -324,7 +343,13 @@ def test_all_commands_stay_in_safe_range():
 
     ServoDriver clamps too, but a clamp firing mid-stride is a silent gait
     corruption -- better to catch it here.
+
+    Imported locally (see the note at the top of this file): the clamp bound
+    lives next to the driver that applies it, and that module pulls in
+    pyserial, which nothing else in this suite needs.
     """
+    from qbi_hardware.servo_driver import safe_range_deg
+
     ik = QBiKinematics()
     failures = []
     for stride in (-1.0, -0.5, 0.0, 0.5, 1.0):
@@ -335,7 +360,7 @@ def test_all_commands_stay_in_safe_range():
                     for leg, (x, y, z) in enumerate(engine.update(dt=0.02)):
                         for j, angle in enumerate(ik.solve_leg_ik(x, y, z, leg)):
                             idx = leg * 3 + j
-                            lo, hi = params.safe_range_deg(idx)
+                            lo, hi = safe_range_deg(idx)
                             if not (lo - 1e-9 <= angle <= hi + 1e-9):
                                 failures.append(
                                     f"h={height:.0f} stride={stride} "

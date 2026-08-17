@@ -8,21 +8,18 @@ own copy of the FL leg's values, which silently drifted out of sync (one
 had motor_dir=-1 for fl_hip_fe, the other +1, with nothing to catch it).
 
 CALIB_OFFSETS / MOTOR_DIRS / SAFE_RANGE_DEG_BY_JOINT_TYPE are meant to be
-(re)written by qbi_factory_setup/QBi_homing_procedure.py after a fresh
+(re)written by qbi_factory_setup/qbi_homing_procedure.py after a fresh
 build or a servo/horn swap, then hand-tuned afterward as needed. This is a
 config file you're expected to edit directly, not a derived artifact.
 
-STANDING_POSE_DEGS / STANDING_FOOT_XYZ (bottom of this file) are the
-opposite: DERIVED from the values above (SAFE_RANGE_DEG_BY_JOINT_TYPE +
-the leg geometry), not hand-tuned. Don't hardcode a "standing" or
-"zero" position anywhere else -- import these instead, so a hardstop
-re-measurement or a leg redesign (a real event: THIGH_MM/SHIN_MM below
-changed from 80/106 to 90/105 mid-project) automatically propagates
-everywhere that cares, instead of leaving stale numbers for someone to
-rediscover the hard way.
+DATA ONLY -- no functions, no classes, no imports. Every name here is a
+value you can read or edit without running anything, which is what makes it
+safe for anything in the repo to import. Behaviour that reads these values
+lives with the code that uses it: the index -> safe-range lookup, for one,
+is qbi_hardware/servo_driver.py's safe_range_deg().
 """
 
-import math
+"""FEETECH:"""
 
 # Servo bus transport.
 #
@@ -48,6 +45,32 @@ import math
 SERIAL_PORT = "/dev/ttyUSB0"
 BAUD_RATE = 1_000_000
 
+#0 is the fastest one servo can move. The range of values can be found in table.py.
+SERVO_SPEED = 0
+
+SERVO_IDS = [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43]
+JOINT_NAMES = [
+    "fl_hip_aa", "fl_hip_fe", "fl_knee",
+    "fr_hip_aa", "fr_hip_fe", "fr_knee",
+    "rl_hip_aa", "rl_hip_fe", "rl_knee",
+    "rr_hip_aa", "rr_hip_fe", "rr_knee",
+]
+JOINT_TYPES = ["hip_aa", "hip_fe", "knee"]
+
+# Solved by qbi_factory_setup/qbi_homing_procedure.py on this robot.
+#
+# MOTOR_DIRS is the SINGLE place a joint's direction is decided. That is only
+# true because the servos themselves are polarity-uniform: all 12 read
+# Phase=12 (register 18), and in fact every one of their 31 EEPROM registers
+# is identical -- verified 2026-08-14 with a since-deleted
+# audit_servo_eeprom.py (rewrite it into qbi_dev_tests/ if you need to
+# re-check). Re-audit after swapping a servo, or after any tinkering with
+# EEPROM: a servo whose Phase disagrees moves direction into a second,
+# invisible place, and a homing run will silently fold the difference into
+# CALIB_OFFSETS instead of failing.
+CALIB_OFFSETS = [-4.64, 8.88, -86.26, -4.85, 6.42, 82.4, 7.75, 2.55, -97.51, 3.98, -1.54, 95.8]
+MOTOR_DIRS = [-1, -1, -1, -1, 1, 1, -1, -1, -1, -1, 1, 1]
+
 # Direction pin for the half-duplex buffer: HIGH = Pi drives the bus,
 # LOW = high-Z so a servo can reply. GPIO4 sits on gpiochip4 ("pinctrl-rp1",
 # the RP1 header controller) on a Pi 5 -- verified with lgpio on this robot,
@@ -69,6 +92,8 @@ BUS_TX_TAIL_US = 0.0
 # Applied by qbi_dev_tests/test_uart_bus.py --set-return-delay.
 BUS_RETURN_DELAY = 250
 
+
+"""MECHANICAL:"""
 # Leg/body geometry (mm), used by ik_solver.py. L1/L2/L3 (hip link/thigh/shin)
 # are the only ones actually used by QBiKinematics.solve_leg_ik() -- L and W
 # (body length/width) are currently dead weight, kept for whatever future
@@ -105,27 +130,7 @@ SHIN_MM = 101.7
 # parts and they dominate this number.
 COM_OFFSET_MM = (-18.0, 0.0)
 
-SERVO_IDS = [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43]
-JOINT_NAMES = [
-    "fl_hip_aa", "fl_hip_fe", "fl_knee",
-    "fr_hip_aa", "fr_hip_fe", "fr_knee",
-    "rl_hip_aa", "rl_hip_fe", "rl_knee",
-    "rr_hip_aa", "rr_hip_fe", "rr_knee",
-]
-JOINT_TYPES = ["hip_aa", "hip_fe", "knee"]
 
-# Solved by qbi_factory_setup/QBi_homing_procedure.py on this robot.
-#
-# MOTOR_DIRS is the SINGLE place a joint's direction is decided. That is only
-# true because the servos themselves are polarity-uniform: all 12 read
-# Phase=12 (register 18), and in fact every one of their 31 EEPROM registers
-# is identical -- verified 2026-08-14 with
-# qbi_dev_tests/audit_servo_eeprom.py. Re-run that audit after swapping a
-# servo, or after any tinkering with EEPROM: a servo whose Phase disagrees
-# moves direction into a second, invisible place, and a homing run will
-# silently fold the difference into CALIB_OFFSETS instead of failing.
-CALIB_OFFSETS = [-4.64, 8.88, -86.26, -4.85, 6.42, 82.4, 7.75, 2.55, -97.51, 3.98, -1.54, 95.8]
-MOTOR_DIRS = [1, 1, -1, 1, -1, 1, 1, 1, -1, 1, -1, 1]
 
 # Safe logical-degree range PER JOINT TYPE, not per-servo -- calibration
 # already normalizes every servo of a given type to the same logical
@@ -133,69 +138,37 @@ MOTOR_DIRS = [1, 1, -1, 1, -1, 1, 1, 1, -1, 1, -1, 1]
 # applies across all 4 legs.
 #
 # These are in IK-LOGICAL degrees (ik_solver.py's convention), NOT physical
-# "0..180 fold" degrees:
-#   - hip_fe: 0 = leg fully straight; backward swing NEGATIVE (mechanical
-#     hardstop measured at -90, bound set 5deg inside it). Upper bound 0 is
-#     a judgment call -- real IK output for standing/walking stays negative
-#     at bench heights, so forward-of-vertical isn't needed yet.
-#   - knee: 0 = fully straight; folding is ALWAYS NEGATIVE in ik_solver's
-#     theta3 (structurally <= 0), reaching -180 at the full forward-fold
-#     hardstop (bound set 5deg inside it).
-#   - hip_aa: hardstop measured at -30 on the wide-stance side; NOTE this
-#     bound sits exactly AT the hardstop (no margin yet) -- consider -25
-#     after re-verifying on hardware.
+# "0..180 fold" degrees. That convention is REP-103 right-handed and every
+# theta is a right-hand-rule rotation about a FIXED body axis -- see
+# QBiKinematics's class docstring, which is the source of truth for the
+# signs below:
+#   - hip_fe: rotation about +y, 0 = leg fully straight, BACKWARD swing
+#     POSITIVE. Mechanical hardstop measured 90deg back from the zero pose.
+#     Lower bound 0 is a judgment call -- real IK output for standing and
+#     walking stays positive at bench heights, so forward-of-vertical isn't
+#     needed yet.
+#   - knee: rotation about +y relative to the thigh. 0 = fully straight, and
+#     because the leg is built knees-back the shin only ever folds FORWARD,
+#     so theta3 is structurally <= 0, reaching -180 at the full-fold
+#     hardstop.
+#   - hip_aa: rotation about +x. Hardstop measured 30deg to the wide-stance
+#     side, which is +30 on the LEFT legs and -30 on the RIGHT ones -- hence
+#     the symmetric range, which covers both. NOTE it sits exactly AT the
+#     hardstop (no margin yet) -- consider 25 after re-verifying on hardware.
+#
+# hip_fe's range flipped sign (was -90..0) when the IK moved to the
+# right-handed convention; MOTOR_DIRS flipped with it, so the physical
+# limits are unchanged.
 SAFE_RANGE_DEG_BY_JOINT_TYPE = {
     "hip_aa": (-30.0, 30.0),
-    "hip_fe": (-90.0, 0.0),
+    "hip_fe": (0.0, 90.0),
     "knee": (-180.0, 0.0),
 }
 
-
-def joint_type(index):
-    """Servo/joint index (0-11) -> joint type ("hip_aa"/"hip_fe"/"knee")."""
-    return JOINT_TYPES[index % 3]
-
-
-def safe_range_deg(index):
-    return SAFE_RANGE_DEG_BY_JOINT_TYPE[joint_type(index)]
+# Looking for joint_type() / safe_range_deg(), the index -> joint-type and
+# index -> (lo, hi) lookups? They are in qbi_hardware/servo_driver.py.
+# This file is DATA ONLY, by design -- every name in it is a parameter you
+# can read or edit without running anything. Keep it that way: behaviour
+# belongs with the code that uses it.
 
 
-# STANDING_POSE_DEGS: the bench "standing crouch" joint-space target used by
-# joint-space bench tests (e.g. the old leg_common.py sweep
-# center) -- the MIDPOINT of each joint's SAFE_RANGE_DEG_BY_JOINT_TYPE
-# (itself anchored to real, measured hardstops), not a hand-typed guess. A
-# hand-typed [0, 45, -90] used to live in leg_common.py, and its hip_fe sign
-# silently disagreed with ik_solver.py's own convention -- that mismatch
-# drove hip_fe into its hardstop on every joint-space sweep, and got "fixed"
-# by flipping motor_dir instead of fixing the stale constant. Deriving it
-# here, from data this file already owns, makes that whole class of drift
-# impossible.
-STANDING_POSE_DEGS = [sum(SAFE_RANGE_DEG_BY_JOINT_TYPE[jt]) / 2.0 for jt in JOINT_TYPES]
-
-
-def _standing_foot_xyz():
-    """Forward kinematics for STANDING_POSE_DEGS -- the (x, y, z) foot
-    position (mm, relative to the hip, LEFT-leg sign convention; mirror y
-    for right-side legs the same way every gait node already does) that
-    those joint angles put the foot at.
-
-    This is the inverse of ik_solver.QBiKinematics.solve_leg_ik, computed
-    INLINE here rather than by importing ik_solver.py -- ik_solver.py
-    imports ITS geometry constants FROM this file, so importing it back
-    would be a real circular import (which direction "wins" would depend on
-    which module happens to get imported first elsewhere in the codebase --
-    exactly the kind of fragile-by-accident behavior this file exists to
-    avoid). qbi_dev_tests/test_ik_math.py's test_standing_pose_round_trips
-    cross-checks this formula against the real IK, so any drift between the
-    two fails loudly instead of silently.
-    """
-    t1, t2, t3 = (math.radians(d) for d in STANDING_POSE_DEGS)
-    x = THIGH_MM * math.sin(t2) + SHIN_MM * math.sin(t2 - t3)
-    z_eff = -(THIGH_MM * math.cos(t2) + SHIN_MM * math.cos(t2 - t3))
-    y0 = -HIP_LINK_MM  # left-leg convention
-    y = y0 * math.cos(t1) - z_eff * math.sin(t1)
-    z = y0 * math.sin(t1) + z_eff * math.cos(t1)
-    return (x, y, z)
-
-
-STANDING_FOOT_XYZ = _standing_foot_xyz()

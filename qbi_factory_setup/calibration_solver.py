@@ -4,19 +4,24 @@ poses; solve_offset solves ONLY calib_offset from two poses when motor_dir
 is already known (a pre-established constant from
 qbi_robot_parameters.MOTOR_DIRS, not something this file solves for).
 
-Used by qbi_homing_procedure.py, which solves calib_offset for
-qbi_factory_setup/QBi_homing_procedure.py (all 4 legs) -- extracted here so
-there's one copy of this math, not two that can drift apart.
+Used by qbi_factory_setup/qbi_homing_procedure.py, which solves calib_offset
+for all 4 legs -- extracted here so there's one copy of this math, not two
+that can drift apart.
 
 The "intended logical angle" for a pose must come from
 ik_solver.QBiKinematics.solve_leg_ik, NOT a hand-asserted convention -- an
 earlier bench tool asked for a hand-typed angle, which
 silently assumed the caller's mental model of joint angles matched the IK
-solver's own sign/zero convention. It didn't (confirmed: IK gives
-hip_fe=-42.6deg for a real "standing, foot straight down" pose, nowhere near
-a hand-guessed +45deg) -- that mismatch is what sent a servo into its hard
-stop. Anchoring both poses to real IK output removes that whole class of
-error.
+solver's own sign/zero convention. It didn't -- that mismatch is what sent a
+servo into its hard stop. Anchoring both poses to real IK output removes
+that whole class of error.
+
+The specific trap: a "standing, foot straight down" pose LOOKS like it should
+be a round number, and a hand-guess of +45deg for hip_fe is the natural one.
+The IK actually gives +41.4deg there (at z=-150), and gave -42.6deg under the
+older left-handed convention -- so the guess was wrong by a couple of degrees
+in one era and by ~88deg in the other. Read the number from the IK; never
+type it.
 """
 
 CENTER_STEPS = 2048

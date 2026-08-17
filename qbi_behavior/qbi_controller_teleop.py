@@ -419,10 +419,10 @@ def main(argv=None):
 
     driver = None
     if args.hardware:
-        from qbi_hardware.servo_driver import DEFAULT_SPEED, ServoDriver
+        from qbi_hardware.servo_driver import ServoDriver
         driver = ServoDriver(
             port=args.port,
-            speed=DEFAULT_SPEED if args.speed is None else args.speed,
+            speed=params.SERVO_SPEED if args.speed is None else args.speed,
             verbose=not args.quiet)
         try:
             driver.open()

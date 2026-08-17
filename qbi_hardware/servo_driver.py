@@ -1,7 +1,6 @@
 """Servo bus wrapper: logical joint degrees in, raw servo steps out.
 
-This is the ROS-free replacement for what used to be hardware_node.py. All
-the calibration math (safe-range clamp -> motor direction -> calibration
+All the calibration math (safe-range clamp -> motor direction -> calibration
 offset -> steps) lives here, so every caller -- gait controller, behaviors,
 bench scripts -- goes through exactly one implementation of it.
 
@@ -20,20 +19,34 @@ import qbi_robot_parameters as params
 STEPS_PER_DEG = 4096.0 / 360.0
 CENTER_STEPS = 2048
 
-# Goal_Velocity written with every position command. On these servos 0 means
-# NO LIMIT -- run as fast as the joint can -- not "don't move".
-#
-# This was 1000 and that was a real bug: it clamped every joint to a speed
-# below what a 1.5Hz trot demands, so a servo never reached one target before
-# the next arrived. The visible result was a robot that jittered in place and
-# barely translated. Leave this at 0 unless you are deliberately slowing the
-# robot down.
-#
-# The cost of no limit is that a position command spanning a large angle is
-# executed at full speed. That matters exactly once -- the first command
-# after torque comes on -- which is why RobotController ramps from the
-# servos' MEASURED positions instead of commanding a gait pose cold.
-DEFAULT_SPEED = 0
+
+def joint_type(index):
+    """Servo/joint index (0-11) -> joint type ("hip_aa"/"hip_fe"/"knee").
+
+    The 12 joints are stored as 4 legs x 3 joints in a flat list, so the
+    type is just the position within each group of three -- see
+    qbi_robot_parameters.JOINT_NAMES for the ordering this relies on.
+    """
+    return params.JOINT_TYPES[index % 3]
+
+
+def safe_range_deg(index):
+    """Safe (lo, hi) in IK-logical degrees for one joint index.
+
+    Deliberately a module-level function, not a ServoDriver method, so it can
+    be reached without constructing a driver: ServoDriver clamps with it on
+    the live command path below, and qbi_dev_tests/test_gait_engine.py sweeps
+    the whole gait envelope against it. That test is hardware-free and
+    imports it lazily, inside the one test that needs it, to keep pyserial
+    off the suite's module-level import path.
+
+    It lives here rather than in qbi_robot_parameters because that file is
+    data only -- every name in it is a value you can read or edit without
+    running anything. One shared implementation, though: the alternative is
+    each caller writing `SAFE_RANGE_DEG_BY_JOINT_TYPE[JOINT_TYPES[i % 3]]`
+    inline, and a duplicated `% 3` is exactly what drifts silently.
+    """
+    return params.SAFE_RANGE_DEG_BY_JOINT_TYPE[joint_type(index)]
 
 
 class ServoDriver:
@@ -45,7 +58,8 @@ class ServoDriver:
     """
 
     def __init__(self, port=params.SERIAL_PORT, baud=params.BAUD_RATE,
-                 servo_ids=None, speed=DEFAULT_SPEED, verbose=True):
+                 tx_tail_us=params.BUS_TX_TAIL_US,
+                 servo_ids=None, speed=params.SERVO_SPEED, verbose=True):
         self.servo_ids = list(servo_ids if servo_ids is not None else params.SERVO_IDS)
         self.joint_names = params.JOINT_NAMES
         self.calib_offsets = params.CALIB_OFFSETS
@@ -53,7 +67,8 @@ class ServoDriver:
         self.speed = speed
         self.verbose = verbose
 
-        self.bus = FeetechQBi(port=port, baud=baud, servo_ids=self.servo_ids)
+        self.bus = FeetechQBi(port=port, baud=baud, tx_tail_us=tx_tail_us,
+                              servo_ids=self.servo_ids)
         self._is_open = False
 
         # Round-robin read state: polling all 12 servos every tick is too slow
@@ -111,7 +126,7 @@ class ServoDriver:
         Applies the safe-range clamp BEFORE calibration, so the bound is
         expressed in the same logical frame the IK emits.
         """
-        lo, hi = params.safe_range_deg(index)
+        lo, hi = safe_range_deg(index)
         clamped = max(lo, min(hi, degrees))
         if clamped != degrees:
             self._warn_clamp(index, degrees, clamped, lo, hi)
@@ -126,7 +141,7 @@ class ServoDriver:
     def command(self, joint_degrees, speed=None):
         """Write all 12 joint angles (logical degrees) to the bus at once.
 
-        speed is Goal_Velocity in raw units; None uses DEFAULT_SPEED (0 =
+        speed is Goal_Velocity in raw units; None uses params.SERVO_SPEED (0 =
         unlimited). Pass a positive value only to deliberately slow a move.
         """
         if len(joint_degrees) != len(self.servo_ids):
