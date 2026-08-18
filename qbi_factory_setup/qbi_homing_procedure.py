@@ -57,10 +57,10 @@ from qbi_hardware.feetech import FeetechQBi  # noqa: E402
 from qbi_factory_setup.calibration_solver import raw_deg, solve_offset  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
-LEG_NAMES = ("FL", "FR", "RL", "RR")
+# Leg indexing comes from qbi_robot_parameters, the single source of truth.
 # hip_aa's HARDSTOP TARGETS mirror between sides; hip_fe's and knee's do not.
 # See hardstop_mirrors_between_sides() for why.
-LEFT_LEGS = (0, 2)   # FL, RL
+from qbi_robot_parameters import LEG_NAMES, LEFT_LEGS  # noqa: E402
 
 # Disagreement between the two independent offset estimates, in degrees,
 # above which something is actually wrong rather than just hand-imprecise.

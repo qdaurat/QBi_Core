@@ -24,8 +24,10 @@ from qbi_hardware.gait_engine import GaitEngine, SWING_ORDER
 from qbi_hardware.ik_solver import QBiKinematics
 import qbi_robot_parameters as params
 
-CONTROL_HZ = 50.0
-CONTROL_DT = 1.0 / CONTROL_HZ
+# Loop rate lives in qbi_robot_parameters with everything else tunable;
+# imported by name here so the code below still reads as CONTROL_DT, and so
+# the behaviour scripts that do `from ... import CONTROL_DT` keep working.
+from qbi_robot_parameters import CONTROL_HZ, CONTROL_DT  # noqa: E402
 
 # Largest angle any single joint may be asked to move in one command during
 # the startup ramp. Servos run unlimited, so a commanded step IS executed at
@@ -37,9 +39,9 @@ class RobotController:
     """Ties gamepad + gait engine + IK + servo bus into one 50Hz loop."""
 
     def __init__(self, driver=None, joystick=None, imu=None, monitor=None,
-                 stand_height=150.0, body_shift_y_mm=None,
+                 stand_height=params.STAND_HEIGHT_MM, body_shift_y_mm=None,
                  stance_x_offset_mm=None, ramp_seconds=1.5,
-                 verbose=True):
+                 sync_moves=True, verbose=True):
         self.driver = driver          # None => dry run
         self.joystick = joystick      # None => no gamepad
         self.imu = imu                # None => no IMU
@@ -56,6 +58,15 @@ class RobotController:
         # Seconds spent easing from the servos' measured pose to the gait's
         # first pose at startup. See ramp_from_measured().
         self.ramp_seconds = ramp_seconds
+
+        # Coordinated motion. Each tick, every joint gets its OWN
+        # Goal_Velocity sized so they all finish together inside the tick,
+        # instead of one shared rate that lets a short-travel joint park
+        # early while a long-travel one is still moving. That mismatch is
+        # what bent the commanded straight-line foot lift into a loop and
+        # walked the robot forward with no stride commanded -- see
+        # params.SYNC_MOVE_FRACTION for the measurements.
+        self.sync_moves = sync_moves
 
         # Open-loop fallback when there's no gamepad attached.
         self.manual_stride = 0.0
@@ -92,7 +103,12 @@ class RobotController:
         angles = self.joint_angles(foot_targets)
 
         if self.driver is not None and not self.relaxed:
-            self.driver.command(angles)
+            # sync_time is a FRACTION of the tick so the joints arrive early
+            # and hold, rather than racing the next command's deadline.
+            self.driver.command(
+                angles,
+                sync_time=(dt * params.SYNC_MOVE_FRACTION
+                           if self.sync_moves and dt > 0 else None))
             # One servo per tick keeps the bus fast enough for 50Hz while
             # still refreshing every joint's state ~4x/second. The monitor
             # consumes the same sample rather than issuing its own reads.
@@ -197,13 +213,22 @@ class RobotController:
         self._say(f"ramping to the start pose over {steps * CONTROL_DT:.1f}s "
                   f"({steps} steps, largest joint move {biggest:.0f}deg)")
 
+        # Coordinated moves need to know where the joints already are, and
+        # the very first command has no previous one to measure travel from.
+        # Seeding it here means the ramp itself is coordinated too, instead
+        # of the first tick silently falling back to a shared velocity.
+        self.driver.sync_baseline()
+
         # Range starts at 0, so the FIRST command is exactly where the servos
         # already are: torque engages against the robot's real pose before
         # anything is asked to move.
+        sync_time = (CONTROL_DT * params.SYNC_MOVE_FRACTION
+                     if self.sync_moves else None)
         for step in range(steps + 1):
             blend = step / steps
             self.driver.command([s + (t - s) * blend
-                                 for s, t in zip(start, target)])
+                                 for s, t in zip(start, target)],
+                                sync_time=sync_time)
             time.sleep(CONTROL_DT)
         return True
 
@@ -365,20 +390,33 @@ def build_parser():
                    help="open-loop turn rate -1..1 (no gamepad needed)")
     p.add_argument("--stand", action="store_true",
                    help="start standing instead of sitting")
-    p.add_argument("--stand-height", type=float, default=150.0, metavar="MM",
-                   help="body height when standing (default 150mm)")
-    p.add_argument("--body-shift-y-mm", type=float, default=10, metavar="MM",
-                   help="how far the body leans sideways, away from "
-                        "whichever foot is lifting. This is what buys a "
-                        "stability margin -- a centred CoM sits exactly ON "
-                        "every support triangle boundary, so some motion is "
-                        "mandatory. 16mm measures +10mm of margin; 0 "
-                        "disables it")
-    p.add_argument("--stance-x-offset-mm", type=float, default=27,
-                   metavar="MM", help="where each foot plants relative to "
-                        "its hip_aa axis (+forward). Default -15 puts them "
-                        "behind the hips so the support polygon centres on "
-                        "the CoM, which sits 18mm back")
+    # Every default below comes from qbi_robot_parameters, not a literal --
+    # these used to disagree with both the GaitEngine defaults and their own
+    # help text (stance-x-offset defaulted to +27 while its help said -15).
+    p.add_argument("--stand-height", type=float,
+                   default=params.STAND_HEIGHT_MM, metavar="MM",
+                   help=f"body height when standing "
+                        f"(default {params.STAND_HEIGHT_MM:.0f}mm)")
+    p.add_argument("--body-shift-y-mm", type=float,
+                   default=params.BODY_SHIFT_Y_MM, metavar="MM",
+                   help=f"how far the body leans sideways, away from "
+                        f"whichever foot is lifting. This is what buys a "
+                        f"stability margin -- a centred CoM sits exactly ON "
+                        f"every support triangle boundary, so some motion is "
+                        f"mandatory. 0 disables it "
+                        f"(default {params.BODY_SHIFT_Y_MM:.0f}mm)")
+    p.add_argument("--stance-x-offset-mm", type=float,
+                   default=params.STANCE_X_OFFSET_MM, metavar="MM",
+                   help=f"where each foot plants relative to its hip_aa axis "
+                        f"(+forward). Negative puts them behind the hips so "
+                        f"the support polygon centres on the CoM "
+                        f"(default {params.STANCE_X_OFFSET_MM:+.0f}mm)")
+    p.add_argument("--no-sync", action="store_true",
+                   help="disable coordinated motion (each joint given its "
+                        "own Goal_Velocity so they all finish together). On "
+                        "by default; turn it off to A/B against the old "
+                        "shared-velocity behaviour, which makes the foot bow "
+                        "off its commanded path mid-swing")
     p.add_argument("--speed", type=int, default=None, metavar="N",
                    help="servo Goal_Velocity; 0 = unlimited (the default). "
                         "A positive value SLOWS the joints and will make a "
@@ -393,14 +431,21 @@ def build_parser():
     return p
 
 
-def main(argv=None):
+def main(argv=None, input_handler=None):
+    """Run the controller. `input_handler` swaps the gamepad for anything
+    else exposing the same tiny surface (connected/axis/was_pressed/
+    start/stop) -- that is how qbi_keyboard_teleop drives the identical
+    gait -> IK -> bus path with no gamepad attached. Lifecycle is owned
+    here either way: whatever handler we end up with gets start()ed now and
+    stop()ped in the finally below."""
     args = build_parser().parse_args(argv)
 
-    joystick = None
-    if not args.no_joystick:
+    joystick = input_handler
+    if joystick is None and not args.no_joystick:
         from .joystick_handler import JoystickHandler
         joystick = JoystickHandler(device_path=args.joystick,
                                    verbose=not args.quiet)
+    if joystick is not None:
         joystick.start()
 
     # The IMU comes up with the servos so a hardware run always has attitude
@@ -460,6 +505,7 @@ def main(argv=None):
                                  body_shift_y_mm=args.body_shift_y_mm,
                                  stance_x_offset_mm=args.stance_x_offset_mm,
                                  ramp_seconds=args.ramp,
+                                 sync_moves=not args.no_sync,
                                  verbose=not args.quiet)
     controller.manual_stride = args.stride
     controller.manual_turn = args.turn

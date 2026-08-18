@@ -57,9 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from qbi_hardware.ik_solver import QBiKinematics  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
-LEG_NAMES = ("FL", "FR", "RL", "RR")
-LEFT_LEGS = (0, 2)
-FRONT_LEGS = (0, 1)
+from qbi_robot_parameters import LEG_NAMES, LEFT_LEGS, FRONT_LEGS  # noqa: E402
 
 # Joint-space step cap while moving between poses. Servos run unlimited, so
 # a large commanded jump executes at full speed -- same reasoning as

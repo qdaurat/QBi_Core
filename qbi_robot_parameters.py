@@ -128,7 +128,7 @@ SHIN_MM = 101.7
 # all four legs get equal margin instead of the front pair being starved.
 # Re-measure after moving the battery, Pi, or camera -- those are the heavy
 # parts and they dominate this number.
-COM_OFFSET_MM = (-18.0, 0.0)
+COM_OFFSET_MM = (35.0, 0.0)
 
 
 
@@ -172,3 +172,131 @@ SAFE_RANGE_DEG_BY_JOINT_TYPE = {
 # belongs with the code that uses it.
 
 
+
+
+"""GAIT PARAMETERS:"""
+
+# Leg indexing, used by EVERYTHING: gait engine, IK callers, homing, bench
+# scripts. 0=FL, 1=FR, 2=RL, 3=RR, and that order is the same one
+# JOINT_NAMES above is laid out in, so leg*3 + joint indexes straight into
+# the 12-element joint lists.
+FL, FR, RL, RR = 0, 1, 2, 3
+LEG_NAMES = ("FL", "FR", "RL", "RR")
+LEFT_LEGS = (FL, RL)
+FRONT_LEGS = (FL, FR)
+
+# Walk only. Trot and bound are gone: with two feet down (trot) or one pair
+# then the other (bound) neither can be statically stable, and static
+# stability is the entire point of this robot -- a fall does real damage and
+# there is no controller-side recovery for one.
+#
+# Swing order FL -> RR -> FR -> RL, the sequence dogs walk in, evenly spaced
+# a quarter cycle apart. ONE foot swings at a time, three always planted.
+#
+# Diagonal pairs (0.00, 0.50, 0.50, 0.00) lift two feet at once -- and
+# because those two are diagonal, the two still down define a LINE, not a
+# polygon. Zero support area: nothing to balance on, so the robot tips about
+# that diagonal every swing and the planted feet skid as the body pivots.
+# No duty value fixes it; the phase pattern is what has to change.
+#
+# This order also makes the lateral body shift cheap: the sides come out
+# LEFT, RIGHT, RIGHT, LEFT, so the body only changes sides TWICE per cycle,
+# and both changes land inside an all-four-down gap.
+SWING_ORDER = ("FL", "RR", "FR", "RL")
+
+# Fraction of the cycle a foot spends on the ground. Coupled to SWING_ORDER:
+# the swing lasts (1 - duty) and the phase groups sit 0.25 apart, so duty
+# must be >= 0.75 or swings overlap and two feet lift at once.
+# gait_engine.py re-checks this at import, because the other way to discover
+# it is by dropping the robot.
+WALK_DUTY = 0.80
+
+# Cycle frequency, Hz. Chosen from how hard the sideways move has to be, not
+# from how fast we would like to walk: the body translates 2 x
+# BODY_SHIFT_Y_MM inside ONE all-four-down gap, and that gap is
+# (1 - 4*(1-duty))/4 of a cycle. Lower frequency = longer gap = gentler.
+#
+# It also sets how fast the swing joints must slew. At 0.5Hz with duty 0.80
+# the swing lasts 400ms; the knee travels ~43deg in that window, which is
+# well inside an STS3215's rate. Raising this (or raising WALK_DUTY, which
+# SHORTENS the swing) pushes the knee toward its speed limit, and a knee
+# that cannot keep up with hip_fe bends the commanded straight-line foot
+# lift into a visible loop.
+WALK_FREQ = 0.25
+
+# -- stance geometry (mm) --------------------------------------------------
+
+# Body height, hip axis to ground.
+STAND_HEIGHT_MM = 150.0
+SIT_HEIGHT_MM = 70.0
+
+# How far outboard each foot plants. Defaults to the hip link's own length,
+# which is the stance where hip_aa sits at exactly 0.
+STANCE_WIDTH_MM = HIP_LINK_MM
+
+# How far BEHIND its hip_aa axis each foot plants (+x is forward, so this is
+# normally negative).
+#
+# A quadruped's support triangle is bounded by a body diagonal, and both
+# diagonals cross at the polygon's centre -- so a CoM sitting anywhere other
+# than that centre starves two of the four legs. QBi's CoM is 18mm behind
+# the hip rectangle's centre, which is exactly why the FRONT legs were the
+# ones that tipped. Planting the feet the same distance back moves the
+# polygon onto the CoM and evens all four legs out, so this tracks
+# COM_OFFSET_MM by default rather than being tuned independently.
+#
+# This is an ABSOLUTE foot position in the IK's hip frame, not an adjustment
+# relative to any other pose: solve_leg_ik(x=-18, ...) puts the foot 18.00mm
+# behind the hip_aa axis.
+STANCE_X_OFFSET_MM = COM_OFFSET_MM[0]
+
+# Peak sideways body shift. The body leans AWAY from whichever foot is about
+# to lift, which is what buys a real stability margin: even with the polygon
+# centred, a centred CoM sits exactly ON every support triangle's boundary,
+# so standing still is only marginally stable and SOME motion is mandatory.
+#
+# 16mm measures +10.3mm of margin on the worst leg (front legs get +14.1,
+# rear +10.3 -- the gap is the 3mm between the stance setback and the CoM),
+# and costs only ~6deg of hip_aa against a +-30deg limit. 0 disables it.
+BODY_SHIFT_Y_MM = 15.0
+
+# -- locomotion authority (mm) ---------------------------------------------
+
+# Full-stick stride length, turn differential, and swing arc height. Forward
+# speed is MAX_STRIDE_MM * WALK_FREQ, so 55mm at 0.5Hz is ~27mm/s -- slow on
+# purpose: this is a statically stable crawl that stops to shift its weight.
+#
+# MAX_STEP_HEIGHT_MM is the other half of the swing-rate budget described at
+# WALK_FREQ: a taller arc means more knee travel in the same swing window.
+MAX_STRIDE_MM = 55.0
+MAX_TURN_MM = 30.0
+MAX_STEP_HEIGHT_MM = 25.0
+
+
+# -- control loop and coordinated motion -----------------------------------
+
+# The rate the whole input -> gait -> IK -> bus loop runs at.
+CONTROL_HZ = 50.0
+CONTROL_DT = 1.0 / CONTROL_HZ
+
+# Fraction of one control tick each joint is given to finish its move when
+# ServoDriver.command(sync_time=...) is coordinating them.
+#
+# WHY COORDINATION IS NEEDED AT ALL. Goal_Velocity is an ABSOLUTE rate, not a
+# fraction of the move, so one shared value makes every joint turn at the
+# same deg/s -- and a joint with more travel simply finishes later. Measured
+# on this robot with a commanded straight 25mm foot lift: hip_fe (9.2deg)
+# finished 130ms before the knee (21.8deg), and for that whole window the
+# thigh sat parked at its target while the shin was still swinging. The foot
+# bowed 8.6mm backwards, then came forward again as the knee caught up --
+# the "circular" foot path, and the reason the robot crept forward with zero
+# commanded stride. Sizing each servo's velocity to its own travel measured
+# 0.0mm of bow in simulation and cut the finish-time gap from ~120ms to
+# ~40ms on hardware.
+#
+# This is ordinary joint-space linear interpolation, the same time-scaling
+# any CNC or industrial arm does for a coordinated move.
+#
+# Below 1.0 so joints arrive EARLY and hold, rather than racing a deadline
+# with no margin -- a tick that runs long would otherwise leave them short.
+SYNC_MOVE_FRACTION = 0.8

@@ -20,7 +20,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from qbi_behavior.qbi_controller_teleop import RobotController  # noqa: E402
+from qbi_behavior.qbi_controller_teleop import RobotController, CONTROL_DT  # noqa: E402
+# Imported for its coordination math only -- module import opens no port.
+from qbi_hardware.servo_driver import ServoDriver  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
 
@@ -32,6 +34,8 @@ class FakeDriver:
         self.joint_names = params.JOINT_NAMES
         self.speed = params.SERVO_SPEED
         self.commands = []
+        self.sync_times = []
+        self.baselined = False
         self.polls = 0
         self._measured = measured
         self._unreadable = unreadable
@@ -43,8 +47,9 @@ class FakeDriver:
             return list(self._measured)
         return [0.0] * len(self.servo_ids)
 
-    def command(self, joint_degrees, speed=None):
+    def command(self, joint_degrees, speed=None, sync_time=None):
         self.commands.append(list(joint_degrees))
+        self.sync_times.append(sync_time)
         return joint_degrees
 
     def poll_one(self):
@@ -53,6 +58,10 @@ class FakeDriver:
 
     def relax(self):
         pass
+
+    def sync_baseline(self, steps=None):
+        self.baselined = True
+        return True
 
 
 def biggest_step(commands):
@@ -72,6 +81,67 @@ def test_speed_defaults_to_unlimited():
     Lives in qbi_robot_parameters now (it used to be servo_driver's own
     DEFAULT_SPEED constant), so this is also what pins the rename."""
     assert params.SERVO_SPEED == 0
+
+
+# -- coordinated motion ---------------------------------------------------
+#
+# Goal_Velocity is an ABSOLUTE rate, so one shared value makes every joint
+# turn at the same deg/s and a joint with more travel finishes later. On this
+# robot that bent a commanded straight 25mm foot lift into an 8.6mm bow and
+# crept the robot forward with zero stride commanded. Sizing each servo's
+# velocity to its own travel is the fix; these pin it down.
+
+def test_ticks_request_coordinated_moves_by_default():
+    """Every tick must hand the driver a sync_time, and it must be SHORTER
+    than the tick so the joints arrive early and hold rather than racing the
+    next command's deadline."""
+    controller = RobotController(driver=FakeDriver(), verbose=False)
+    controller.gait.set_stand(True)
+    for _ in range(5):
+        controller.step(dt=CONTROL_DT)
+    assert controller.driver.sync_times, "no commands were issued"
+    for st in controller.driver.sync_times:
+        assert st is not None, "a tick went out without coordination"
+        assert 0 < st < CONTROL_DT, (
+            f"sync_time {st} must leave margin inside the {CONTROL_DT}s tick")
+
+
+def test_sync_can_be_turned_off_for_ab_testing():
+    """--no-sync has to reach the driver, or the A/B is meaningless."""
+    controller = RobotController(driver=FakeDriver(), sync_moves=False,
+                                 verbose=False)
+    controller.gait.set_stand(True)
+    for _ in range(5):
+        controller.step(dt=CONTROL_DT)
+    assert all(st is None for st in controller.driver.sync_times), \
+        "sync_moves=False still asked the driver to coordinate"
+
+
+def test_sync_velocity_is_proportional_to_travel():
+    """The actual coordination math: a joint with twice the travel gets
+    twice the velocity, so both land at the same instant."""
+    driver = ServoDriver.__new__(ServoDriver)
+    driver._last_steps = [1000, 1000, 1000]
+    speeds = driver._sync_speeds([1000, 1100, 1300], sync_time=0.5,
+                                 base_speed=params.SERVO_SPEED)
+    assert speeds[1] == 200, speeds        # 100 steps / 0.5s
+    assert speeds[2] == 600, speeds        # 300 steps / 0.5s
+    assert speeds[2] / speeds[1] == 3.0, "velocity must track travel exactly"
+
+
+def test_stationary_joints_keep_full_holding_authority():
+    """A joint that is not moving must NOT get a scaled-down velocity.
+
+    Velocity is a limit, not a demand: scaling a still joint towards zero
+    does not hold it, it makes it soft. Measured on hardware -- a stationary
+    hip_aa given velocity 1 sagged 0.33deg, because correcting even that
+    would have taken 3.7 seconds."""
+    driver = ServoDriver.__new__(ServoDriver)
+    driver._last_steps = [1000, 1000]
+    speeds = driver._sync_speeds([1000, 1300], sync_time=0.5, base_speed=0)
+    assert speeds[0] == 0, (
+        f"stationary joint got {speeds[0]}, expected the base speed")
+    assert speeds[1] == 600, speeds
 
 
 # -- the startup ramp -----------------------------------------------------

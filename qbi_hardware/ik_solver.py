@@ -34,15 +34,6 @@ class QBiKinematics:
                        thigh (leg fully straight). POSITIVE would swing the
                        shin backward.
 
-    These three are consistent with each other in a way the old convention
-    was not: previously theta2 counted a FORWARD swing as positive while
-    theta3 counted a forward swing as negative, so the two hip/knee angles
-    disagreed about which way was positive. Both now measure backward-
-    positive about the same +y axis, which is also what a URDF with
-    axis="0 1 0" on both joints would produce.
-
-    Sign facts are enforced by qbi_dev_tests/test_ik_math.py.
-
     Unreachable targets never raise and never snap to a wild pose: targets
     inside the L1 cylinder are projected out to its surface, targets beyond
     full leg extension resolve to the straight leg pointing at the target
@@ -65,8 +56,7 @@ class QBiKinematics:
         Calculates joint angles for a single leg.
         Inputs:
             x, y, z: Desired foot position relative to the HIP JOINT (not body
-                     center) -- see the class docstring for the sign convention.
-                     y is POSITIVE LEFT for every leg.
+                     center).
             leg_index: 0=FL, 1=FR, 2=RL, 3=RR (picks which way the L1 hip link
                        points: +y on the left legs, -y on the right ones)
         Returns:

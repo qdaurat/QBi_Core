@@ -3,13 +3,8 @@
 Produces foot targets in the frame ik_solver.QBiKinematics.solve_leg_ik
 expects: (x, y, z) in mm, relative to that leg's HIP JOINT, where
   x: + forward
-  y: + LEFT, for every leg alike -- a body-frame direction, not a per-leg
-     "outboard" one, so outboard is +y on FL/RL and -y on FR/RR
+  y: + LEFT
   z: + up, so a foot on the ground is negative
-
-That frame is REP-103 right-handed (x cross y = z). It is NOT the mirrored
-one this engine used to emit, where y meant "outboard" and so pointed
-opposite ways on the two sides.
 
 update() returns a list of 4 (x, y, z) tuples indexed by the leg convention
 used everywhere else in this repo: 0=FL, 1=FR, 2=RL, 3=RR.
@@ -23,70 +18,22 @@ import time
 
 import qbi_robot_parameters as params
 
-# Leg index constants, matching qbi_robot_parameters.JOINT_NAMES ordering.
-FL, FR, RL, RR = 0, 1, 2, 3
-LEG_NAMES = ("FL", "FR", "RL", "RR")
-LEFT_LEGS = (FL, RL)
-FRONT_LEGS = (FL, FR)
+# Leg indexing and the walk schedule live in qbi_robot_parameters -- the
+# single source of truth for anything another script might also need.
+# Imported by name so the code below still reads as FL/LEFT_LEGS/WALK_DUTY,
+# but there is exactly one place each is defined.
+from qbi_robot_parameters import (  # noqa: E402
+    FL, FR, RL, RR, LEG_NAMES, LEFT_LEGS, FRONT_LEGS,
+    SWING_ORDER, WALK_DUTY, WALK_FREQ,
+)
 
-# Walk only. Trot and bound are gone: with two feet down (trot) or one pair
-# then the other (bound) neither can be statically stable, and static
-# stability is the entire point of this robot -- a fall does real damage and
-# there is no controller-side recovery for one.
-#
-# 4-beat lateral sequence FL, RR, FR, RL, with a 0.75 duty so three feet are
-# always on the ground and one is swinging.
-#   WALK_PHASES: per-leg offset into the cycle (0..1), indexed FL, FR, RL, RR.
-#   WALK_DUTY:   fraction of the cycle a foot spends on the ground.
-#   WALK_FREQ:   cycle frequency in Hz.
-# 4-beat crawl: ONE foot swings at a time, three always planted.
-#
-# Diagonal pairs (0.00, 0.50, 0.50, 0.00) lift two feet at once -- and
-# because those two are diagonal, the two still down define a LINE, not a
-# polygon. Zero support area: nothing to balance on, so the robot tips about
-# that diagonal every swing and the planted feet skid as the body pivots.
-# That looks like the grounded legs "compensating" when the engine is in
-# fact holding them perfectly still at x=0. No duty value fixes it; the
-# phase pattern is what has to change.
-#
-# WALK_DUTY and WALK_PHASES are coupled: the swing lasts (1 - duty), and the
-# groups here sit 0.25 apart, so duty must be >= 0.75 or swings overlap and
-# two feet lift at once again. The import-time check below enforces it.
-# Swing order FL -> RR -> FR -> RL, the sequence dogs walk in, evenly spaced
-# a quarter cycle apart. Indexed FL, FR, RL, RR, and derived from that order
-# rather than typed: a leg's swing starts where (phase + offset) crosses
-# duty, so offset = (duty - slot/4).
-#
-# This order also happens to be what makes the lateral body shift cheap. The
-# sides come out LEFT, RIGHT, RIGHT, LEFT, so the body only has to change
-# sides TWICE per cycle -- and both changes land inside an all-four-down
-# gap, which is the only safe moment to move it. See lateral_demand().
-SWING_ORDER = ("FL", "RR", "FR", "RL")
-WALK_DUTY = 0.78
-
-# Cycle frequency, chosen from how hard the sideways move has to be, not
-# from how fast we would like to walk.
-#
-# The body translates 2 x body_shift_y_mm sideways inside ONE all-down gap,
-# and that gap is (1 - 4*(1-duty))/4 of a cycle = 0.05 at duty 0.8. With a
-# smoothstep ramp the peak acceleration is 6*travel/T^2, so for 32mm of
-# travel:
-#     0.50Hz -> gap 0.10s -> 480mm/s peak, ~2.0g   too violent, it would
-#                                                  inject the very wobble
-#                                                  the shift exists to stop
-#     0.25Hz -> gap 0.20s -> 240mm/s peak, ~0.5g   fine
-#
-# Forward speed is then max_stride_mm * freq = 12.5mm/s. That is slow, and
-# it is meant to be: this is a statically stable crawl that stops to shift
-# its weight. To go faster, raise WALK_DUTY rather than this -- duty 0.85
-# doubles the gap to 0.1 of a cycle and buys back the same headroom.
-WALK_FREQ = 0.9
-
-_LEG_INDEX = {"FL": FL, "FR": FR, "RL": RL, "RR": RR}
+# Derived from SWING_ORDER + WALK_DUTY rather than typed out: a leg's swing
+# starts where (phase + offset) crosses duty, so offset = (duty - slot/4).
+# It is COMPUTED, which is why it lives here and not in qbi_robot_parameters
+# -- that file holds values you can read without running anything.
 WALK_PHASES = tuple(
     (WALK_DUTY - 0.25 * SWING_ORDER.index(name)) % 1.0
     for name in LEG_NAMES)
-del _LEG_INDEX
 
 # A foot swings for (1 - duty) of the cycle. Legs sharing a phase lift
 # together, so the number airborne at once is set by how far apart the phase
@@ -128,20 +75,24 @@ if len(WALK_PHASES) - _AIRBORNE_AT_ONCE < MIN_FEET_ON_GROUND:
 class GaitEngine:
     """Generates foot trajectories for a 12-DOF quadruped. Walk gait only."""
 
-    def __init__(self, stand_height_mm=150.0,
-                 sit_height_mm=70.0, stance_width_mm=None,
-                 stance_x_offset_mm=None, body_shift_y_mm=16.0):
+    def __init__(self, stand_height_mm=params.STAND_HEIGHT_MM,
+                 sit_height_mm=params.SIT_HEIGHT_MM,
+                 stance_width_mm=params.STANCE_WIDTH_MM,
+                 stance_x_offset_mm=params.STANCE_X_OFFSET_MM,
+                 body_shift_y_mm=params.BODY_SHIFT_Y_MM,
+                 max_stride_mm=params.MAX_STRIDE_MM,
+                 max_turn_mm=params.MAX_TURN_MM,
+                 max_step_height_mm=params.MAX_STEP_HEIGHT_MM):
         # Body height is stored POSITIVE (distance hip->ground); the foot
         # target z is its negation. Keeping it positive here avoids a pile of
         # sign errors when blending toward "taller" or "shorter".
         self.stand_height = stand_height_mm
         self.sit_height = sit_height_mm
-        self.stance_width = (stance_width_mm if stance_width_mm is not None
-                             else params.HIP_LINK_MM)
+        self.stance_width = stance_width_mm
 
-        self.max_stride_mm = 55.0  #60 orignal
-        self.max_turn_mm = 30.0
-        self.max_step_height_mm = 25.0 #25 orignal
+        self.max_stride_mm = max_stride_mm
+        self.max_turn_mm = max_turn_mm
+        self.max_step_height_mm = max_step_height_mm
 
         # How far BEHIND its hip_aa axis each foot plants, in mm (+x is
         # forward, so this is normally negative). Defaults to putting the
@@ -169,9 +120,7 @@ class GaitEngine:
         # (There used to be a derived STANDING_FOOT_XYZ in
         # qbi_robot_parameters that looked like it ought to be that
         # reference and never was; it has since been deleted.)
-        self.stance_x_offset_mm = (stance_x_offset_mm
-                                   if stance_x_offset_mm is not None
-                                   else params.COM_OFFSET_MM[0])
+        self.stance_x_offset_mm = stance_x_offset_mm
 
         # Peak sideways body shift, mm. The body leans AWAY from whichever
         # foot is about to lift, which is what buys a real stability margin:

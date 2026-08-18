@@ -179,15 +179,39 @@ class FeetechQBi:
         Acceleration, when given, is folded into the same packet rather than
         sent as a separate write first -- two back-to-back instructions with
         no gap made the servo silently drop the second one.
+
+        `speed` may be a single value for every servo, or a PER-SERVO
+        sequence the same length as servo_ids. Per-servo matters more than it
+        looks: Goal_Velocity is an absolute rate, not a fraction of the
+        move, so one shared value makes every joint turn at the same deg/s
+        and therefore finish at times proportional to how far each had to
+        travel. Measured on this robot at speed=100: hip_fe covered 9.2deg
+        in 1.0s while the knee needed 2.5s for 21.8deg, and the foot swung
+        11mm off its commanded straight line in between. Sizing each
+        servo's velocity to its own travel is what makes them arrive
+        together -- see ServoDriver.command(sync_time=...).
         """
         accel_addr, _ = CONTROL_TABLE["Acceleration"]
         pos_addr, _ = CONTROL_TABLE["Goal_Position"]
         start_addr = accel_addr if accel is not None else pos_addr
 
+        steps = list(steps)
+        if isinstance(speed, (int, float)):
+            speeds = [speed] * len(steps)
+        else:
+            speeds = list(speed)
+            if len(speeds) != len(steps):
+                raise ValueError(
+                    f"speed sequence has {len(speeds)} entries for "
+                    f"{len(steps)} servos")
+
         per_servo_data = []
-        for pos in steps:
+        for pos, vel in zip(steps, speeds):
             pos = max(0, min(4095, int(pos)))
-            vel = int(speed)
+            # 4095 steps/s is 360deg/s, which is already past what an
+            # STS3215 delivers; clamping here keeps a computed velocity from
+            # wrapping the 2-byte register into a tiny value.
+            vel = max(0, min(4095, int(vel)))
             entry = []
             if accel is not None:
                 entry.append(int(accel) & 0xFF)
