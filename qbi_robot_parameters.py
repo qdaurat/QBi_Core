@@ -92,6 +92,44 @@ BUS_TX_TAIL_US = 0.0
 # Applied by qbi_dev_tests/test_uart_bus.py --set-return-delay.
 BUS_RETURN_DELAY = 250
 
+# Servo-internal registers this robot runs with DEVIATED FROM FACTORY, and
+# the factory value each came from. Recorded here because it is the one bit
+# of tuning that lives in the servos' own EEPROM rather than in this repo --
+# swap a servo and the replacement arrives at the factory value, making the
+# robot silently non-uniform. qbi_dev_tests/test_servo_registers.py checks
+# the robot against this table; re-run it after any servo swap.
+#
+# Confirmed EEPROM-backed: both survive a full power cycle (2026-08-20).
+#
+# WHY THESE VALUES. A commanded straight-line foot lift bowed off its path
+# because the joints could not track the commanded profile, and the binding
+# limit was ACCELERATION:
+#   Maximum_Acceleration is a CEILING on the SRAM Acceleration register (41).
+#     At the factory 50, Acceleration=0 with Acceleration_Multiplier=1
+#     already sat at the ceiling, so writing 60 or 150 to reg 41 produced
+#     byte-identical motion and no amount of sweeping it helped. Raising the
+#     ceiling is the only lever. Measured settle time for a 9.6deg hip_fe
+#     move: 50 -> 260ms, 120 -> 188ms, 180 -> 161ms, 250 -> 143ms, while
+#     overshoot went 0.0% -> 0.6% -> 1.5% -> 2.4%. 120 is the chosen
+#     compromise: 1.4x the factory acceleration with overshoot still
+#     essentially nil. Past ~180 the delivered acceleration also starts to
+#     flatten against a torque ceiling, so the register buys less than it
+#     promises.
+#   Maximum_Velocity_Limit was raised and it changed NOTHING measurable
+#     (68 -> 150 moved settle time by less than one sample period). These
+#     moves are acceleration-limited end to end and never reach a cruise
+#     velocity, so velocity was never the constraint. 80 is a harmless
+#     resting place, not a tuned value.
+#
+# P/D/I are still factory (32/32/0). They were tuned for the factory
+# acceleration, so raising it further is what makes overshoot grow -- D is
+# the lever if it ever passes a few percent.
+SERVO_TUNED_REGISTERS = {
+    # register: (wanted, factory default)
+    "Maximum_Acceleration": (120, 50),
+    "Maximum_Velocity_Limit": (80, 68),
+}
+
 
 """MECHANICAL:"""
 # Leg/body geometry (mm), used by ik_solver.py. L1/L2/L3 (hip link/thigh/shin)
@@ -128,7 +166,7 @@ SHIN_MM = 101.7
 # all four legs get equal margin instead of the front pair being starved.
 # Re-measure after moving the battery, Pi, or camera -- those are the heavy
 # parts and they dominate this number.
-COM_OFFSET_MM = (35.0, 0.0)
+COM_OFFSET_MM = (40.0, 0.0)
 
 
 
@@ -209,7 +247,7 @@ SWING_ORDER = ("FL", "RR", "FR", "RL")
 # must be >= 0.75 or swings overlap and two feet lift at once.
 # gait_engine.py re-checks this at import, because the other way to discover
 # it is by dropping the robot.
-WALK_DUTY = 0.80
+WALK_DUTY = 0.8
 
 # Cycle frequency, Hz. Chosen from how hard the sideways move has to be, not
 # from how fast we would like to walk: the body translates 2 x
@@ -222,7 +260,7 @@ WALK_DUTY = 0.80
 # SHORTENS the swing) pushes the knee toward its speed limit, and a knee
 # that cannot keep up with hip_fe bends the commanded straight-line foot
 # lift into a visible loop.
-WALK_FREQ = 0.25
+WALK_FREQ = 0.35
 
 # -- stance geometry (mm) --------------------------------------------------
 
@@ -268,9 +306,9 @@ BODY_SHIFT_Y_MM = 15.0
 #
 # MAX_STEP_HEIGHT_MM is the other half of the swing-rate budget described at
 # WALK_FREQ: a taller arc means more knee travel in the same swing window.
-MAX_STRIDE_MM = 55.0
+MAX_STRIDE_MM = 40.0
 MAX_TURN_MM = 30.0
-MAX_STEP_HEIGHT_MM = 25.0
+MAX_STEP_HEIGHT_MM = 20.0
 
 
 # -- control loop and coordinated motion -----------------------------------

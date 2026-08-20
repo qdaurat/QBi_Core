@@ -320,12 +320,26 @@ the control loop before raising it.
   and zero pose are ~180deg apart, and +180 ≡ -180 mod 360).
 - **`MOTOR_DIRS` is the single source of truth for joint direction**, and
   that holds only because the servos are polarity-uniform: all 12 read
-  Phase=12, and every one of their 31 EEPROM registers is identical
-  (verified 2026-08-14 with `audit_servo_eeprom.py`, since deleted --
-  rewrite it into `qbi_dev_tests/` if you need to re-check after a servo
-  swap). Homing trusts `MOTOR_DIRS` rather than
-  solving it, so if a leg calibrates with a large two-estimate disagreement,
-  a wrong entry there is a prime suspect.
+  Phase=12, and every one of their EEPROM registers is identical.
+  **Re-check with `python3 qbi_dev_tests/test_servo_registers.py --audit`**
+  (the rewrite of the deleted `audit_servo_eeprom.py`) — it flags any
+  register that differs between servos. Homing trusts `MOTOR_DIRS` rather
+  than solving it, so if a leg calibrates with a large two-estimate
+  disagreement, a wrong entry there is a prime suspect.
+- **Two servo registers are deliberately NOT at factory**, and they live in
+  the servos' own EEPROM rather than in this repo:
+  `Maximum_Acceleration` **120** (factory 50) and `Maximum_Velocity_Limit`
+  **80** (factory 68). Both confirmed to survive a power cycle.
+  `params.SERVO_TUNED_REGISTERS` records the wanted and factory values, and
+  the plain `test_servo_registers.py` run checks the robot against it —
+  **run it after any servo swap**, because a replacement arrives at the
+  factory value and nothing else in the stack notices.
+  `Maximum_Acceleration` is what gates gait speed: it is a *ceiling* on the
+  SRAM `Acceleration` register, the factory 50 already sat at that ceiling
+  (so sweeping reg 41 does nothing), and raising it took `WALK_FREQ` from
+  0.25 to 0.5. `Maximum_Velocity_Limit` was measured to make **no**
+  difference — these moves are acceleration-limited end to end and never
+  reach a cruise velocity.
 - **hip_aa's *hardstop targets* mirror between sides, hip_fe's and knee's
   do not.** The homing script flips hip_aa's targets for FR/RR
   (`hardstop_mirrors_between_sides()`). Note what mirrors: not the angle

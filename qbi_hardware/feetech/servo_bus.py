@@ -196,25 +196,38 @@ class FeetechQBi:
         start_addr = accel_addr if accel is not None else pos_addr
 
         steps = list(steps)
-        if isinstance(speed, (int, float)):
-            speeds = [speed] * len(steps)
-        else:
-            speeds = list(speed)
-            if len(speeds) != len(steps):
+
+        def per_servo(value, what):
+            if isinstance(value, (int, float)):
+                return [value] * len(steps)
+            seq = list(value)
+            if len(seq) != len(steps):
                 raise ValueError(
-                    f"speed sequence has {len(speeds)} entries for "
+                    f"{what} sequence has {len(seq)} entries for "
                     f"{len(steps)} servos")
+            return seq
+
+        speeds = per_servo(speed, "speed")
+        # Acceleration is per-servo for the same reason velocity is: during
+        # the ramp every joint covers the same 0.5*a*t^2 whatever its target,
+        # so a shared value pulls a coordinated move out of proportion just
+        # as a shared velocity did. Fitted limit on this robot is ~432deg/s2,
+        # which the knee's swing demand crosses at WALK_FREQ 0.30.
+        accels = None if accel is None else per_servo(accel, "accel")
 
         per_servo_data = []
-        for pos, vel in zip(steps, speeds):
+        for i, (pos, vel) in enumerate(zip(steps, speeds)):
             pos = max(0, min(4095, int(pos)))
             # 4095 steps/s is 360deg/s, which is already past what an
             # STS3215 delivers; clamping here keeps a computed velocity from
             # wrapping the 2-byte register into a tiny value.
             vel = max(0, min(4095, int(vel)))
             entry = []
-            if accel is not None:
-                entry.append(int(accel) & 0xFF)
+            if accels is not None:
+                # One byte, and 0 means "use Acceleration_Multiplier" rather
+                # than "no acceleration" -- so never round a real request
+                # down into it.
+                entry.append(max(0, min(254, int(accels[i]))) & 0xFF)
             entry.extend(self._protocol.pack_u16(pos))
             entry.extend([0, 0])  # Goal_Time, forced to 0
             entry.extend(self._protocol.pack_u16(vel))

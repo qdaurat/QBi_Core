@@ -104,7 +104,7 @@ def joint_angles(ik, targets):
 
 def move_to(driver, start, goal, stepped=False,
             step_deg=DEFAULT_STEP_DEG, settle_s=DEFAULT_SETTLE_S,
-            sync_time=None):
+            sync_time=None, accel=None):
     """Command the servos from `start` to `goal`. Returns the pose commanded.
 
     Two speeds, and the difference is the experiment:
@@ -123,7 +123,7 @@ def move_to(driver, start, goal, stepped=False,
         return list(goal)
 
     if not stepped:
-        driver.command(goal, sync_time=sync_time)
+        driver.command(goal, sync_time=sync_time, accel=accel)
         # Long enough for the move to actually finish before anything reads
         # the position back. With sync_time the move takes exactly that long
         # by construction, so wait it out plus a settle.
@@ -139,7 +139,7 @@ def move_to(driver, start, goal, stepped=False,
     return list(goal)
 
 
-def trace_move(driver, leg, goal_angles, seconds, sync_time=None):
+def trace_move(driver, leg, goal_angles, seconds, sync_time=None, accel=None):
     """Command a move, then sample the leg's joints as fast as the bus allows.
 
     Returns {joint_index: [(t_seconds, degrees), ...]} with t measured from
@@ -155,7 +155,7 @@ def trace_move(driver, leg, goal_angles, seconds, sync_time=None):
     tracks = {0: [], 1: [], 2: []}
 
     t0 = time.monotonic()
-    driver.command(goal_angles, sync_time=sync_time)
+    driver.command(goal_angles, sync_time=sync_time, accel=accel)
     while time.monotonic() - t0 < seconds:
         for j in range(3):
             state = driver.bus.read_state(ids[j])
@@ -187,10 +187,12 @@ def report_trace(tracks, start_angles, goal_angles, leg):
             print(f"    {names[j]}: no samples (bus read failed)")
             continue
         moved = [t for t, p in prog if p > 0.05]
+        at20 = [t for t, p in prog if p > 0.20]
         done = [t for t, p in prog if p > 0.90]
         peak = max((p for _, p in prog), default=0.0)
         stats[j] = {
             "start": moved[0] if moved else None,
+            "t20": at20[0] if at20 else None,
             "t90": done[0] if done else None,
             "overshoot": max(0.0, peak - 1.0),
             "travel": goal_angles[base + j] - start_angles[base + j],
@@ -207,15 +209,45 @@ def report_trace(tracks, start_angles, goal_angles, leg):
               f"started {st} | reached 90% {t9} | "
               f"overshoot {s['overshoot']*100:5.1f}%")
 
+    # Fitted acceleration and command latency.
+    #
+    # During the initial ramp a joint covers 0.5*A*(t-L)^2, so two threshold
+    # crossings solve for both A and L. Report them per joint: if the two
+    # agree, the servos share one acceleration limit and a bare difference in
+    # "start" times is only the two thresholds sitting at different distances,
+    # NOT a per-servo skew. That distinction is the whole reason this is
+    # fitted rather than eyeballed.
+    print()
+    for j in (1, 2):
+        s = stats.get(j)
+        if not s or s["start"] is None or s["t20"] is None:
+            continue
+        d1, d2 = 0.05 * abs(s["travel"]), 0.20 * abs(s["travel"])
+        dt = s["t20"] - s["start"]
+        if dt <= 0:
+            continue
+        accel = 2.0 * ((math.sqrt(d2) - math.sqrt(d1)) / dt) ** 2
+        latency = s["start"] - math.sqrt(2 * d1 / accel) if accel > 0 else 0.0
+        print(f"    {names[j]:>7}: fitted acceleration {accel:7.0f} deg/s^2   "
+              f"command latency {latency*1000:5.0f} ms")
+    print("             (the fit assumes both thresholds fall inside the "
+          "ramp, and it\n              UNDER-reads as acceleration rises -- "
+          "a ~12ms sample period\n              cannot resolve a fast one. "
+          "For comparing --accel settings the\n              'reached 90%' "
+          "times above are the robust number; raise --lift\n              "
+          "for more travel and a better-resolved ramp.)")
+
     if 1 in stats and 2 in stats and stats[1]["start"] is not None \
             and stats[2]["start"] is not None:
         skew = (stats[2]["start"] - stats[1]["start"]) * 1000
-        print(f"\n    START SKEW hip_fe -> knee: {skew:+.0f} ms", end="")
+        print(f"\n    5%-crossing gap hip_fe -> knee: {skew:+.0f} ms", end="")
         if abs(skew) < 15:
-            print("   (within one bus read -- effectively in sync)")
+            print("   (effectively together)")
         else:
-            later = "knee" if skew > 0 else "hip_fe"
-            print(f"   <-- {later} starts LATE by {abs(skew):.0f}ms")
+            print("   -- NOT necessarily a skew: the")
+            print("      knee's 5% mark is further away, so a shared "
+                  "acceleration limit\n      reaches it later. Compare the "
+                  "fitted accelerations above instead.")
 
     # Both joints on one time axis. If they are in sync their markers move
     # together; a gap that opens and closes is the loop, drawn.
@@ -315,6 +347,13 @@ def main(argv=None):
     p.add_argument("--settle", type=float, default=DEFAULT_SETTLE_S,
                    metavar="SEC",
                    help="pause after each --stepped increment (default 0.05)")
+    p.add_argument("--accel", type=int, default=None, metavar="N",
+                   help="write the SRAM Acceleration register (0-254) with "
+                        "each move. SRAM, so it costs no EEPROM wear and "
+                        "resets on power cycle -- sweep it freely. 0 does "
+                        "NOT mean unlimited, it defers to "
+                        "Acceleration_Multiplier. Combine with --trace to "
+                        "read the achieved acceleration back out")
     p.add_argument("--sync-time", type=float, default=None, metavar="SEC",
                    help="COORDINATED move: give each servo its own "
                         "Goal_Velocity sized so every joint finishes in SEC "
@@ -405,13 +444,14 @@ def main(argv=None):
                 # command; --stepped issues dozens of little ones, so there
                 # is no single "start" to time.
                 tracks = trace_move(driver, leg, goal, args.trace_seconds,
-                                    sync_time=args.sync_time)
+                                    sync_time=args.sync_time,
+                                    accel=args.accel)
                 report_trace(tracks, pose, goal, leg)
                 pose = list(goal)
             else:
                 pose = move_to(driver, pose, goal, stepped=args.stepped,
                                step_deg=args.step_deg, settle_s=args.settle,
-                               sync_time=args.sync_time)
+                               sync_time=args.sync_time, accel=args.accel)
             raised = not raised
             report(driver, leg, goal, (up if raised else down)[leg],
                    "RAISED" if raised else "LOWERED")

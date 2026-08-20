@@ -149,7 +149,7 @@ class ServoDriver:
         raw_deg = (steps - CENTER_STEPS) / STEPS_PER_DEG
         return (raw_deg - self.calib_offsets[index]) * self.motor_dirs[index]
 
-    def command(self, joint_degrees, speed=None, sync_time=None):
+    def command(self, joint_degrees, speed=None, sync_time=None, accel=None):
         """Write all 12 joint angles (logical degrees) to the bus at once.
 
         speed is Goal_Velocity in raw units; None uses params.SERVO_SPEED (0 =
@@ -170,6 +170,14 @@ class ServoDriver:
 
         This is ordinary joint-space linear interpolation -- the same
         time-scaling any CNC or industrial arm does for a coordinated move.
+
+        accel writes the SRAM Acceleration register (0-254) alongside the
+        move; None leaves whatever the servo already holds. It is worth a
+        sweep: velocity scaling only governs the cruise, and the joints on
+        this robot spend much of a swing still ramping. Fitted ceiling is
+        ~432deg/s2, which the knee's demand crosses at WALK_FREQ 0.30 --
+        exactly where the gait stops tracking. 0 does NOT mean "no limit"
+        here, it means "defer to Acceleration_Multiplier".
         """
         if len(joint_degrees) != len(self.servo_ids):
             raise ValueError(
@@ -182,7 +190,8 @@ class ServoDriver:
         if sync_time is not None and sync_time > 0 and self._last_steps is not None:
             speed = self._sync_speeds(steps, sync_time, speed)
 
-        self.bus.sync_write_positions(self.servo_ids, steps, speed=speed)
+        self.bus.sync_write_positions(self.servo_ids, steps, speed=speed,
+                                      accel=accel)
         self._last_steps = steps
         return steps
 
