@@ -57,9 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from qbi_hardware.ik_solver import QBiKinematics  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
-LEG_NAMES = ("FL", "FR", "RL", "RR")
-LEFT_LEGS = (0, 2)
-FRONT_LEGS = (0, 1)
+from qbi_robot_parameters import LEG_NAMES, LEFT_LEGS, FRONT_LEGS  # noqa: E402
 
 # Joint-space step cap while moving between poses. Servos run unlimited, so
 # a large commanded jump executes at full speed -- same reasoning as
@@ -84,15 +82,17 @@ def foot_targets(height_mm, stance_width_mm, lifted_leg=None, lift_mm=0.0,
                           the opposite of the lifted leg's own side.
 
     The SAME y offset goes on every leg -- that is what TRANSLATES the body
-    instead of splaying the feet. y is mirrored (negative outboard on the
-    left, positive on the right), so one uniform addition moves the body.
+    instead of splaying the feet. y is +LEFT for every leg (the REP-103
+    frame ik_solver documents), so outboard is +y on FL/RL and -y on FR/RR,
+    and the shift SUBTRACTS: these are foot positions in the hip frame, so
+    moving the body left leaves each foot further to its hip's right.
     """
     shift = 0.0 if toward is None else body_shift_y_mm * toward
     targets = []
     for leg in range(4):
-        y = -stance_width_mm if leg in LEFT_LEGS else stance_width_mm
+        y = stance_width_mm if leg in LEFT_LEGS else -stance_width_mm
         z = -height_mm + (lift_mm if leg == lifted_leg else 0.0)
-        targets.append((stance_x_offset_mm, y + shift, z))
+        targets.append((stance_x_offset_mm, y - shift, z))
     return targets
 
 
@@ -290,8 +290,8 @@ def main(argv=None):
 
     driver = None
     if args.hardware:
-        from qbi_hardware.servo_driver import DEFAULT_SPEED, ServoDriver
-        driver = ServoDriver(port=args.port, speed=DEFAULT_SPEED, verbose=True)
+        from qbi_hardware.servo_driver import ServoDriver
+        driver = ServoDriver(port=args.port, speed=params.SERVO_SPEED, verbose=True)
         try:
             driver.open()
         except Exception as exc:

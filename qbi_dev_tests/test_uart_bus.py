@@ -219,9 +219,27 @@ def scan_bus(port, gpio, chip, bauds, ids):
 
     For when nothing responds at the configured settings: separates "wrong
     ID / wrong baud" from "nothing is alive on this wire".
+
+    Baud is the interesting axis on the PCB. A meter can confirm a reply is
+    on the wire and still tell you nothing about whether its EDGES arrive in
+    time: at 1Mbaud a bit is 1us, and a ~1k pull-up driving a 12-servo daisy
+    chain of a few hundred pF takes a large fraction of that to swing. If
+    replies decode at 250k but not 1M, the fault is slew rate, not level,
+    and no amount of further divider tuning will fix it.
+
+    The release below is TIMED, not tcdrain. This used to call ser.flush()
+    and drop OE straight after, which is precisely what
+    port_handler.write_bytes refuses to do on the half-duplex path: on the
+    Pi 5's PL011 tcdrain returns ~3ms after a 60us packet, so the buffer kept
+    driving the line through the entire reply window (Return_Delay is ~500us)
+    and crushed every answer. That made this scan report "no response" at
+    every baud even on a perfectly good bus -- it could not have found a
+    servo if one had been shouting.
     """
     import serial
     import lgpio
+
+    from qbi_hardware.feetech.port_handler import _busy_wait_us
 
     handle = lgpio.gpiochip_open(chip)
     lgpio.gpio_claim_output(handle, gpio, 0)
@@ -235,12 +253,13 @@ def scan_bus(port, gpio, chip, bauds, ids):
             ser = serial.Serial(port, baud, timeout=0.008)
             found = []
             try:
+                wire_us = 10 * 1_000_000.0 / baud     # microseconds per byte
                 for servo_id in ids:
                     packet = ping_packet(servo_id)
                     ser.reset_input_buffer()
                     lgpio.gpio_write(handle, gpio, 1)
                     ser.write(packet)
-                    ser.flush()
+                    _busy_wait_us(len(packet) * wire_us + 80.0)
                     lgpio.gpio_write(handle, gpio, 0)
                     reply = ser.read(len(packet) + 6)
                     # Anything past our own echo means somebody answered.
@@ -465,21 +484,31 @@ def _explain_silent_bus():
     print("     5V comes from a node shared with the Pi's own 5V rail, so a")
     print("     disconnected battery looks exactly like this.")
     print()
-    print("  2. DATA_LINE RX LEVEL TOO LOW -- the confirmed failure on this")
-    print("     board (diagnosed 2026-08: echo perfect, broadcast torque")
-    print("     heard by all 12 servos, replies undecodable). Measured facts:")
-    print("       - the servos' internal pull-ups only reach ~3V (they are")
-    print("         ~3V-referenced and stiff: ~0.5k combined at 12 servos)")
-    print("       - the 1k/2k divider loads the line with 3k to ground")
-    print("       - passive idle: 2.4V line -> 1.6V at the Pi. Dead.")
-    print("       - +2k pull-up to 5V: ~2.9V line -> ~1.9V at the Pi.")
-    print("         Still under the RP1's 2.0V worst-case VIH. Marginal.")
-    print("     We can always transmit (the buffer actively drives 5V, so")
-    print("     the echo passes and servos obey commands) but their replies")
-    print("     are UNREADABLE at any baud. Fix: R1/R2 -> 4.7k/8.2k AND a")
-    print("     ~1k total pull-up to 5V (2k paralleled with 2.2k works).")
-    print("     Expected after rework: line ~3.4V -> ~2.2V at the Pi.")
-    print()
+    print("  2. RISE TIME ON DATA_LINE -- the confirmed failure on")
+    print("     this board (diagnosed 2026-08, after the 4.7k/8.2k +")
+    print("     2.2k rework). Levels are FINE now; edges are not.")
+    print("     Measured, not assumed:")
+    print("       - line idles 4.3V, 2.7V at the Pi -- comfortably over")
+    print("         the RP1's 2.31V VIH. The model says 4.27V from the")
+    print("         pull-up and divider ALONE, so the servos' own")
+    print("         pull-ups contribute nothing (the old note claiming")
+    print("         ~0.5k to 3V was wrong).")
+    print("       - the Pi's baud is +0.04% -- not a clock problem.")
+    print("       - test_rx_bytes gets 30 bytes of GARBAGE from a real")
+    print("         id and SILENCE from a ghost, so replies arrive and")
+    print("         are mis-sampled, not missing.")
+    print("     Why: the servo pulls DOWN hard but releases UP, so the")
+    print("     rising edge charges the bus through the pull-up.")
+    print("     2.2k against ~12.9k of divider and ~300pF of bus is a")
+    print("     1.9k Thevenin, and reaching VIH takes ~1070ns -- LONGER")
+    print("     THAN A 1000ns BIT at 1Mbaud. An isolated high bit can")
+    print("     never get there; only runs of them do, which is exactly")
+    print("     the pattern in the corruption.")
+    print("     Fix: pull-up 2.2k -> ~470R (or tack 560R/680R across")
+    print("     the 2.2k). Rise drops to ~190ns, 19% of a bit; the")
+    print("     servo then sinks ~11mA and the Pi idles at 3.07V, both")
+    print("     fine. Fallback if that is not enough: run the bus at")
+    print("     500kbaud, which doubles the bit against the same RC.")
     print("  3. DATA_LINE not reaching the servos at all -- a broken trace")
     print("     between the buffer output (1Y) and J2-J5 pin 3 gives a")
     print("     perfect echo and total silence too.")
@@ -491,9 +520,13 @@ def _explain_silent_bus():
     print("  path at all -- stiff legs prove the servos hear us, so the")
     print("  fault is purely on the receive side.")
     print()
-    print("  Re-run with --scan to sweep every id and baud, or plug the USB")
-    print("  adapter back in (--port /dev/ttyUSB0) to confirm the servos")
-    print("  themselves are still alive.")
+    print("  test_rx_bytes.py dumps what the UART actually received,")
+    print("  which separates 'too low' (all 0x00) from 'mis-sampled'")
+    print("  (garbage) -- a meter cannot. --scan sweeps ids and bauds,")
+    print("  but note the servos only speak 1Mbaud, so the lower-baud")
+    print("  rows prove nothing unless you reconfigure them first.")
+    print("  Or plug the USB adapter back in (--port /dev/ttyUSB0) to")
+    print("  confirm the servos themselves are still alive.")
 
 
 def main(argv=None):

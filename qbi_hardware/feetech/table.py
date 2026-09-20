@@ -78,7 +78,11 @@ STS_SMS_SERIES_CONTROL_TABLE = {
     "Hts": (83, 1),  # (ns) valid for firmware >= 2.54, other versions keep 0
     "Maximum_Velocity_Limit": (84, 1),
     "Maximum_Acceleration": (85, 1),
-    "Acceleration_Multiplier ": (86, 1),  # Acceleration multiplier in effect when acceleration is 0
+    # NOTE: upstream ships this key with a TRAILING SPACE, so the obvious
+    # lookup raised KeyError. Fixed here -- it matters, because this is the
+    # acceleration actually in force whenever Acceleration (41) is 0, which
+    # is what this robot has been running with all along.
+    "Acceleration_Multiplier": (86, 1),
 }
 
 

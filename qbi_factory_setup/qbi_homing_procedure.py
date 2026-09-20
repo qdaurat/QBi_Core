@@ -57,9 +57,10 @@ from qbi_hardware.feetech import FeetechQBi  # noqa: E402
 from qbi_factory_setup.calibration_solver import raw_deg, solve_offset  # noqa: E402
 import qbi_robot_parameters as params  # noqa: E402
 
-LEG_NAMES = ("FL", "FR", "RL", "RR")
-# hip_aa's sign convention mirrors between sides; hip_fe and knee do not.
-LEFT_LEGS = (0, 2)   # FL, RL
+# Leg indexing comes from qbi_robot_parameters, the single source of truth.
+# hip_aa's HARDSTOP TARGETS mirror between sides; hip_fe's and knee's do not.
+# See hardstop_mirrors_between_sides() for why.
+from qbi_robot_parameters import LEG_NAMES, LEFT_LEGS  # noqa: E402
 
 # Disagreement between the two independent offset estimates, in degrees,
 # above which something is actually wrong rather than just hand-imprecise.
@@ -69,43 +70,60 @@ DISAGREEMENT_WARN_DEG = 5.0
 # -- derived from qbi_robot_parameters rather than hardcoded, so a leg
 # redesign can't leave it silently stale (a hardcoded value already went
 # wrong once when the thigh/shin changed from 80/106 to 90/101.7). Left-leg
-# y sign; mirrored for right legs by zero_foot_position().
-ZERO_FOOT_POSITION = (0, -params.HIP_LINK_MM, -(params.THIGH_MM + params.SHIN_MM))
+# y sign (+y is LEFT, so +L1 is outboard on FL/RL); mirrored for right legs
+# by zero_foot_position().
+ZERO_FOOT_POSITION = (0, params.HIP_LINK_MM, -(params.THIGH_MM + params.SHIN_MM))
 
 # Hardstop's intended logical value per joint type, in ik_solver.py's own
 # convention. Magnitude is a mechanical fact; sign comes from ik_solver's
 # established convention -- never an independent guess.
-#   hip_aa: wider stance is NEGATIVE in ik_solver's output FOR LEFT LEGS.
-#           The 30deg hardstop is on the wide-stance side -> -30.
-#   hip_fe: hardstop is 90deg from the straight zero pose, swinging BACKWARD.
-#           ik_solver: foot forward increases theta2, backward decreases it,
-#           theta2 = 0 at the zero pose -> -90.
+#   hip_aa: rotation about +x, so a wider stance is POSITIVE FOR LEFT LEGS
+#           (negative for right ones -- see
+#           hardstop_mirrors_between_sides). The 30deg hardstop is on the
+#           wide-stance side -> +30, left-leg sign.
+#   hip_fe: rotation about +y, 0 at the straight zero pose, BACKWARD
+#           positive. The hardstop is 90deg back from there -> +90.
 #   knee:   straight is 0; the real hardstop is a full 180deg forward fold.
-#           Folding is structurally always negative in theta3 -> -180.
+#           The leg is built knees-back so the shin only ever folds forward,
+#           which is negative about +y -> -180.
 HARDSTOP_LOGICAL_DEG = {
-    "hip_aa": -30.0,
-    "hip_fe": -90.0,
+    "hip_aa": 30.0,
+    "hip_fe": 90.0,
     "knee": -180.0,
 }
 
 # Second-pose override per joint type: a SECOND mechanical hardstop instead
 # of the shared zero pose. Absent means "use the zero pose".
-#   hip_aa: a hardstop on the OPPOSITE side from the -30 wide-stance one,
-#           i.e. the narrow-stance extreme -> +90 (left-leg sign).
+#   hip_aa: a hardstop on the OPPOSITE side from the +30 wide-stance one,
+#           i.e. the narrow-stance extreme -> -90 (left-leg sign).
 SECOND_HARDSTOP_LOGICAL_DEG = {
-    "hip_aa": 90.0,
+    "hip_aa": -90.0,
 }
 
 
-def mirrors_between_sides(joint_type):
-    """True for joints whose logical sign flips on the right-hand legs.
+def hardstop_mirrors_between_sides(joint_type):
+    """True for joints whose HARDSTOP TARGET flips sign on the right legs.
 
-    Only hip_aa. ik_solver.py's class docstring is explicit: theta1 mirrors
-    between sides -- wider stance is negative for LEFT legs and positive for
-    RIGHT ones -- while theta2/theta3 are sign-normalized across both. Get
-    this wrong and FR/RR calibrate against inverted targets; the two-estimate
-    cross-check below would scream, but it would read as bad posing and send
-    you hunting the wrong cause.
+    Only hip_aa -- and note carefully what does and does not mirror. The
+    ANGLE CONVENTION does not: since the right-handed rewrite, all three
+    thetas are right-hand-rule rotations about FIXED body axes (+x for
+    hip_aa, +y for hip_fe and knee), identical on both sides. Nothing about
+    the frame itself is per-leg any more.
+
+    What mirrors is the hardstop's physical LOCATION. hip_aa's two hardstops
+    sit at the wide- and narrow-stance extremes, and "outboard" points
+    opposite ways on the two sides -- +y on FL/RL, -y on FR/RR -- so one and
+    the same mechanical stop lands at +30 on a left leg and -30 on a right
+    one. hip_fe and knee swing fore/aft, a direction both sides agree on, so
+    their targets are identical across all four legs.
+
+    (Called mirrors_between_sides back when theta1's convention really did
+    mirror. Same behaviour, but the name now says which of the two things is
+    doing the mirroring -- the stop's location, not the sign convention.)
+
+    Get this wrong and FR/RR calibrate against inverted targets; the
+    two-estimate cross-check below would scream, but it would read as bad
+    posing and send you hunting the wrong cause.
     """
     return joint_type == "hip_aa"
 
@@ -113,7 +131,7 @@ def mirrors_between_sides(joint_type):
 def hardstop_logical(joint_type, leg_index):
     """Hardstop target for this joint on this specific leg."""
     value = HARDSTOP_LOGICAL_DEG[joint_type]
-    if value is not None and mirrors_between_sides(joint_type) \
+    if value is not None and hardstop_mirrors_between_sides(joint_type) \
             and leg_index not in LEFT_LEGS:
         return -value
     return value
@@ -122,7 +140,7 @@ def hardstop_logical(joint_type, leg_index):
 def second_hardstop_logical(joint_type, leg_index):
     """Second-hardstop target, or None to use the zero pose instead."""
     value = SECOND_HARDSTOP_LOGICAL_DEG.get(joint_type)
-    if value is not None and mirrors_between_sides(joint_type) \
+    if value is not None and hardstop_mirrors_between_sides(joint_type) \
             and leg_index not in LEFT_LEGS:
         return -value
     return value
@@ -161,7 +179,7 @@ def calibrate_joint(driver, servo_id, joint_name, joint_type_key, joint_index,
     target_second = second_hardstop_logical(joint_type_key, leg_index)
 
     side = "left" if leg_index in LEFT_LEGS else "right"
-    if mirrors_between_sides(joint_type_key):
+    if hardstop_mirrors_between_sides(joint_type_key):
         print(f"  ({side} leg -- hip_aa targets mirrored accordingly: "
               f"hardstop {target_hardstop:+.0f}, second {target_second:+.0f})")
 

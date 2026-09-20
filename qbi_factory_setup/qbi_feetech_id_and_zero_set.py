@@ -10,8 +10,8 @@ finds more than one).
 Procedure:
   1. Confirm exactly one servo responds on the bus.
   2. Write its ID (and Baud_Rate, if it doesn't already match the robot's
-     bus config) to its final value -- see qbi_hardware/qbi_robot_parameters.py
-     for the ID <-> joint mapping.
+     bus config) to its final value -- see qbi_robot_parameters.py at the
+     repo root for the ID <-> joint mapping.
   3. Sweep it through its full firmware position range (its own reported
      Min/Max_Position_Limit -- factory-fresh, that's the full 0-4095) and
      ask you to confirm the motion was smooth (no crunchy/grinding noise,
