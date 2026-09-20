@@ -274,7 +274,13 @@ class ServoDriver:
         except Exception:
             state = None
         self._next_read_index = (self._next_read_index + 1) % len(self.servo_ids)
-        return index, self._state_cache[index]
+        # The FRESH result, not the cache. Returning the cache here made a
+        # failed read indistinguishable from a good one the moment a servo
+        # had replied even once, because the stale entry is not None -- which
+        # silently blinded the dropout detector to exactly the servo it
+        # exists to catch. The cache is still updated above for
+        # measured_degrees() and friends, which do want last-known-good.
+        return index, state
 
     def read_all_states(self):
         """Blocking read of every servo. Too slow for the 50Hz loop -- this

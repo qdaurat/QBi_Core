@@ -6,13 +6,34 @@
 
 Keys are MOMENTARY, like a stick: the robot moves while you hold one, and
 coasts to a stop when you let go. Only one movement key is active at a time
-and the newest wins, so rolling from w to a turns instead of doing both.
+and the newest wins, so rolling from w to a strafes instead of doing both.
 
-    w / s     forward / backward      hold to move
-    a / d     turn left / right       hold to move
+    w / s     walk forward / backward      hold to move
+    a / d     strafe left / right          hold to move
+    z / c     turn left / right            hold to move
+
+    i / k     tilt forward / backward      hold  (= L2 + left stick Y)
+    j / l     tilt left / right            hold  (= L2 + left stick X)
+    u / o     rotate left / right          hold  (= L2 + right stick X)
+
     SPACE     STOP now (also just let go)
     t         stand / sit toggle
-    q         relax and quit          (Ctrl-C works too)
+    b         bark (one press, one bark)
+    q         relax and quit               (Ctrl-C works too)
+
+The legs MARCH IN PLACE here -- they keep lifting and setting back down with
+nothing commanded, which is what makes this the bench tool for tuning a foot
+lift. qbi_controller_teleop stands still instead; pass --no-march-in-place to
+match it.
+
+The layout mirrors the gamepad rather than the other way round: WASD is
+TRANSLATION (the pad's left stick) and z/c is rotation (its right stick X).
+a/d used to be turn -- it is strafe now, which is the one piece of muscle
+memory this change costs.
+
+The six gesture keys imply the pad's L2, so holding one poses the body and
+zeroes the walk exactly as the trigger does. That is why there is no
+separate modifier key: a terminal has no way to report one being held.
 
 HOW "HOLD" WORKS, because a terminal has no key-up event
 --------------------------------------------------------
@@ -55,15 +76,35 @@ import tty
 
 from qbi_behavior.qbi_controller_teleop import main as teleop_main
 
-# Movement keys -> (stride, turn) at FULL authority. GaitEngine's
-# locomotion_smoothing ramps them in over ~10 ticks, so a keypress behaves
-# like pushing a stick to its stop rather than a step change at the servos.
-# turn is +right, matching GaitEngine.set_command.
+# Movement keys -> (stick axis, value at FULL authority, is-a-gesture).
+# GaitEngine's locomotion_smoothing ramps them in over ~10 ticks, so a
+# keypress behaves like pushing a stick to its stop rather than a step change
+# at the servos.
+#
+# The values here are STICK values, not robot directions: this handler's job
+# is to look like a gamepad, and RobotController owns every sign conversion
+# from a stick to a body axis. So "a" is left_x = -1 for the same reason a
+# physical stick pushed left reads -1, and what that then MEANS (strafe left
+# when walking, roll left when posing) is decided in exactly one place.
+#
+# The third field is the L2 modifier. A terminal cannot report a held
+# modifier key, so the gesture keys carry it themselves: pressing one is
+# indistinguishable, downstream, from holding L2 and pushing that stick.
 MOVEMENT_KEYS = {
-    "w": (+1.0, 0.0),
-    "s": (-1.0, 0.0),
-    "a": (0.0, -1.0),
-    "d": (0.0, +1.0),
+    #      axis        value   pose?
+    "w": ("left_y",    +1.0,   False),   # walk forward
+    "s": ("left_y",    -1.0,   False),   # walk backward
+    "a": ("left_x",    -1.0,   False),   # strafe left
+    "d": ("left_x",    +1.0,   False),   # strafe right
+    "z": ("right_x",   -1.0,   False),   # turn left
+    "c": ("right_x",   +1.0,   False),   # turn right
+
+    "i": ("left_y",    +1.0,   True),    # tilt forward
+    "k": ("left_y",    -1.0,   True),    # tilt backward
+    "j": ("left_x",    -1.0,   True),    # tilt left
+    "l": ("left_x",    +1.0,   True),    # tilt right
+    "u": ("right_x",   -1.0,   True),    # rotate left
+    "o": ("right_x",   +1.0,   True),    # rotate right
 }
 
 # How long one press stays live before auto-repeat has proved itself. Must
@@ -80,9 +121,10 @@ REPEAT_TIMEOUT_S = 0.12
 REPEAT_DETECT_S = 0.25
 
 KEY_HELP = """
-  w / s   forward / backward (hold)    SPACE  STOP now
-  a / d   turn left / right  (hold)    t      stand / sit toggle
-                                       q      relax and quit
+  WALK (hold)                GESTURES (hold)            SPACE  STOP now
+    w / s  forward / back      i / k  tilt fwd / back    t      stand / sit
+    a / d  strafe l / r        j / l  tilt left / right  b      bark
+    z / c  turn   l / r        u / o  rotate left/right  q      relax and quit
 """
 
 
@@ -90,9 +132,10 @@ class KeyboardHandler:
     """Stdin, shaped like a gamepad.
 
     Deliberately exposes only what RobotController._read_input() actually
-    touches: `connected`, `axis()` for left_y/right_x, `was_pressed()` for
-    cross/options, plus start/stop. Anything richer would be inventing a
-    contract the controller never asked for.
+    touches: `connected`, `axis()` for left_x/left_y/right_x, `button()` for
+    the L2 pose modifier, `was_pressed()` for cross/circle/options, plus
+    start/stop. Anything richer would be inventing a contract the controller
+    never asked for.
     """
 
     def __init__(self, verbose=True, tap_grace=TAP_GRACE_S,
@@ -147,15 +190,15 @@ class KeyboardHandler:
 
     def axis(self, name):
         self._pump()
-        stride, turn = MOVEMENT_KEYS.get(self._held, (0.0, 0.0))
-        if name == "left_y":
-            return stride
-        if name == "right_x":
-            return turn
-        return 0.0
+        axis, value, _pose = MOVEMENT_KEYS.get(self._held, (None, 0.0, False))
+        return value if axis == name else 0.0
 
     def button(self, name):
-        return False
+        """Only l2 is real here -- it is implied by the gesture keys."""
+        self._pump()
+        if name != "l2" or self._held is None:
+            return False
+        return MOVEMENT_KEYS[self._held][2]
 
     def was_pressed(self, name):
         """True if that button went down since the last call. Consumes it."""
@@ -173,7 +216,7 @@ class KeyboardHandler:
         Draining keeps only the LAST movement character: a held key floods
         ~30/s and the control loop runs at 50Hz, so anything else would
         build a backlog and leave the robot acting on keys pressed seconds
-        ago. Discrete keys (t, q, SPACE) are still handled individually --
+        ago. Discrete keys (t, b, q, SPACE) are still handled individually --
         those are events, not a held state.
 
         Called from both axis() and was_pressed() rather than on a timer:
@@ -194,21 +237,26 @@ class KeyboardHandler:
                     self._discrete(key)
 
         if seen is not None:
-            # A repeat only counts if it is the SAME key arriving again
-            # soon; a different key restarts the grace period, so switching
-            # direction never inherits the old key's short timeout.
-            if seen == self._held and (now - self._last_char_t) <= REPEAT_DETECT_S:
-                self._repeating = True
-            else:
-                self._repeating = False
-            self._held = seen
-            self._last_char_t = now
+            self._note_key(seen, now)
             return
 
         if self._held is not None:
             timeout = self.key_timeout if self._repeating else self.tap_grace
             if now - self._last_char_t > timeout:
                 self._release()
+
+    def _note_key(self, key, now):
+        """Record a movement character as the currently-held key.
+
+        A repeat only counts if it is the SAME key arriving again soon; a
+        different key restarts the grace period, so switching direction
+        never inherits the old key's short timeout and stutters before
+        auto-repeat has got going.
+        """
+        self._repeating = (key == self._held
+                           and (now - self._last_char_t) <= REPEAT_DETECT_S)
+        self._held = key
+        self._last_char_t = now
 
     def _release(self):
         self._held = None
@@ -219,6 +267,8 @@ class KeyboardHandler:
             self._release()              # panic stop, don't wait for expiry
         elif key == "t":
             self._edges.add("cross")     # what the pad calls stand/sit
+        elif key == "b":
+            self._edges.add("circle")    # what the pad calls bark
         elif key == "q":
             self._edges.add("options")   # what the pad calls relax-and-quit
 
@@ -237,7 +287,14 @@ def main(argv=None):
     handler = KeyboardHandler(tap_grace=kb_args.tap_grace,
                               key_timeout=kb_args.key_timeout)
     try:
-        return teleop_main(rest, input_handler=handler)
+        # Marching in place is ON here and off in qbi_controller_teleop.
+        # This is the bench tool: a repeatable foot lift with the robot
+        # going nowhere is exactly what you want to watch while tuning, and
+        # exactly what you do not want underfoot the rest of the time.
+        # Passed as a DEFAULT rather than a literal argv entry, so
+        # --no-march-in-place still works from here.
+        return teleop_main(rest, input_handler=handler,
+                           defaults={"march_in_place": True})
     finally:
         # teleop_main stops the handler itself, but only once it has got as
         # far as building one. An early bail (bad port, safety refusing to

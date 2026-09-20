@@ -98,6 +98,15 @@ class JoystickHandler:
         self._lock = threading.Lock()
         self._axes = {name: 0.0 for name in AXES}
         self._buttons = {name: False for name in BUTTONS}
+        # L2/R2 report TWICE on a DualShock 4 -- once as a digital button
+        # (BTN_TL2, which trips at the first millimetre of travel) and once
+        # as an analog axis (ABS_Z, thresholded at halfway). Whichever event
+        # arrived last used to win, so squeezing slowly made the trigger
+        # flicker on and off across the threshold. Both halves are kept here
+        # and OR'd, so the trigger is down if EITHER says so and up only when
+        # both agree -- which is what a modifier key needs to be.
+        self._trigger_digital = {"l2": False, "r2": False}
+        self._trigger_analog = {"l2": False, "r2": False}
         # Buttons seen pressed since the last was_pressed() poll. Lets the
         # 50Hz loop catch a quick tap that started and ended between ticks.
         self._edges = set()
@@ -200,6 +209,9 @@ class JoystickHandler:
                     self._axes[name] = 0.0
                 for name in self._buttons:
                     self._buttons[name] = False
+                for name in self._trigger_digital:
+                    self._trigger_digital[name] = False
+                    self._trigger_analog[name] = False
             self._running = False
 
     def _on_abs(self, event):
@@ -229,7 +241,8 @@ class JoystickHandler:
             value = self._normalize_unsigned(event.code, event.value)
             key = "l2" if name == "ABS_Z" else "r2"
             with self._lock:
-                self._buttons[key] = value > 0.5
+                self._trigger_analog[key] = value > 0.5
+                self._settle_trigger(key)
             return
 
         axis = {"ABS_X": "left_x", "ABS_Y": "left_y",
@@ -252,9 +265,19 @@ class JoystickHandler:
             return
         pressed = event.value != 0  # 1 = down, 2 = autorepeat, 0 = up
         with self._lock:
-            self._buttons[button] = pressed
+            if button in self._trigger_digital:
+                self._trigger_digital[button] = pressed
+                self._settle_trigger(button)
+            else:
+                self._buttons[button] = pressed
             if pressed:
                 self._edges.add(button)
+
+    def _settle_trigger(self, key):
+        """Combine a trigger's two reports into one held state. Call with
+        the lock held."""
+        self._buttons[key] = (self._trigger_digital[key]
+                              or self._trigger_analog[key])
 
     def _normalize_signed(self, code, value):
         """Map a raw axis reading onto [-1, 1] using the driver's own range."""

@@ -40,7 +40,8 @@ camera, a gait engine, and the servo bus.
   candidate here, which is why vision uses GStreamer/libcamerasrc instead.
 - **Vision**: Arducam Camera Module 3 Wide (IMX708) on the **CAM1** connector.
   Requires `dtoverlay=imx708,cam1` in `/boot/firmware/config.txt` (already
-  applied). Mounted upside-down, so frames are rotated 180 by default.
+  applied). Frames are rotated **270** by default to match how the module is
+  mounted — it was 180 until the camera was remounted.
 - **IMU**: BNO085 9-axis on the Pi's SDA/SCL header pins, I2C bus 1,
   address 0x4b (falls back to 0x4a). Installed and working. **Needs
   `qbi_hardware.imu.qbi_imu_view --level` run once with the robot standing
@@ -142,11 +143,68 @@ QBi_Core/
 ### `qbi_hardware` — gait
 - `gait_engine.py` — `GaitEngine.update(dt)` returns 4 `(x, y, z)` foot
   targets in the IK's hip frame. Gaits are defined by `phases` + `duty` +
-  `freq`: `trot` (diagonal pairs, duty 0.5), `walk` (4-beat, duty 0.75, three
-  feet down), `bound` (front pair then rear pair). Differential steering via
+  `freq`. Two gaits only — `gait_schedule()` raises on anything else, and
+  `bound` is gone: `walk` (4-beat crawl, `WALK_DUTY` 0.85, ONE foot up at a
+  time so there is always a support triangle) and `trot` (diagonal pairs,
+  duty 0.5, only ever a support *line* — it rocks, see `GAIT`). `walk` is
+  the default and the one everything is tuned for. Differential steering via
   `stride_for_leg()`. Pure math — no I/O, fully unit-testable.
+  The swing is a **cycloid**: a cubic Hermite in travel that enters and
+  leaves at the stance's own speed, plus a raised-cosine arc that leaves and
+  meets the ground at rest. Both halves matter — the earlier linear/half-sine
+  pair stepped the foot's velocity at liftoff and touchdown, demanding
+  5400–15600 °/s² of the knee against a ceiling near 1000, which is what
+  bowed the foot path. `test_the_foot_does_not_jerk_at_liftoff_or_touchdown`
+  pins it.
   There is no `qbi_controller/` package any more — the gait engine lives in
   `qbi_hardware/`, and the script that drives it lives in `qbi_behavior/`.
+  `set_command(stride, turn, strafe)` — **mind the signs, they do not all
+  agree.** `strafe` is +1 for LEFT, following the module's own +y-is-left
+  frame; `turn` is +1 for RIGHT, which is a *negative* yaw rate, and is left
+  that way only because both vision behaviors steer through it. `stride` and
+  `strafe` are mm; **`turn` is DEGREES of body yaw per step cycle**
+  (`MAX_TURN_DEG`), stored internally as radians.
+- `stride_vector_for_leg()` + `_build_turn_levers()` — **turning is a real
+  rotation, not skid steer.** Each leg gets an `(x, y)` step vector, and the
+  turn's contribution is *tangential* to the circle the feet sweep. The three
+  commands superpose as plain vectors, so a diagonal walk and a curved path
+  both fall out for free with no special case.
+  It used to be a fore/aft differential only — left legs longer, right legs
+  shorter — which is **~50° off the tangent at every foot**, with the missing
+  lateral part being the *bigger* half. The ground absorbed it as scrub.
+  The tangent is a fixed angle per leg (`atan2(L/2, W/2 + stance_width)`,
+  mirrored by **diagonal** pair: FL/RR one way, FR/RL the other) because the
+  radius is fixed — "tangent to one circle" and "a fixed stroke angle per
+  leg" are the same instruction. It is **derived, not hardcoded**, so it
+  tracks the chassis: 49.7° at `BODY_WIDTH_MM` 73, exactly 45° at 101.
+  `TURN_STROKE_ANGLE_DEG` pins it for hand-tuning; expect scrub proportional
+  to how far off the derived value you go.
+  The turn centre is the footprint centre, which *is* the CoM because
+  `STANCE_X_OFFSET_MM` tracks `COM_OFFSET_MM[0]` — so all four feet share one
+  radius and a spin happens about the robot's middle. Decouple those two and
+  the robot spins off-centre.
+  **No toe-out is possible**: `JOINT_TYPES` is hip_aa (roll about x), hip_fe
+  and knee (both pitch about y). There is no hip YAW joint, so a leg's swing
+  plane always contains the fore/aft axis and cannot be aimed along its arc.
+  Lateral foot motion comes from hip_aa either way.
+  `march_in_place` (`params.MARCH_IN_PLACE`, **off**) — whether the legs keep
+  cycling while standing with nothing commanded. That was a TUNING aid for
+  the sync/acceleration work and is done; `qbi_keyboard_teleop` turns it back
+  on, everything else stands still. It is a fade, not a switch: `_march`
+  ramps the step arc (and the sideways lean) in and out with the stride's own
+  smoothing, so a foot already airborne when the stick centres is set down
+  rather than dropped.
+- `gait_engine.body_pose_targets()` — the **static gestures**: rotate the
+  chassis (roll/pitch/yaw) while the feet stay planted. `p' = Rᵀ·f − h`,
+  using `params.HIP_ORIGINS_MM` to get every foot into one body frame and
+  back. **Rᵀ, not R** — it rotates the frame, not the points, and using R
+  tilts the robot the wrong way while still looking plausible on some
+  joints. Limits (`MAX_BODY_ROLL/PITCH/YAW_DEG`, now `(8, 3, 8)`) are sized
+  by the *combined* envelope, not per axis: each axis alone could go much
+  further, but a stick in a corner commands all three at once. Pitch is the
+  tight one — nose-down raises the rear hips whose feet already plant 55mm
+  ahead of them, which runs into `hip_fe >= 0`. That 55mm is why the
+  envelope is as small as it is; see `COM_OFFSET_MM`.
 
 ### `qbi_vision`
 - `camera.py` — GStreamer `libcamerasrc` via OpenCV, background thread that
@@ -207,7 +265,25 @@ read, but purely as telemetry for the status line.
 ### `qbi_behavior`
 - `qbi_controller_teleop.py` — **the script that makes the robot move.**
   Fixed 50Hz loop: input → gait → IK → bus. `RobotController` is also the
-  reusable class both behaviors drive.
+  reusable class both behaviors drive. Pad map: left stick walks and
+  strafes, right stick X turns, CROSS stand/sit, CIRCLE bark (one press, one bark),
+  OPTIONS quit. **Hold L2 for the static gestures** — the sticks then tilt
+  and yaw the body and locomotion is forced to zero, because the pose
+  envelope is sized assuming no stride. `_read_input()` is the ONE place
+  sticks are converted to body axes; every sign is spelled out there and
+  pinned by tests, because getting one backwards reads as a mechanical
+  fault, not a mapping one. The legs do **not** march in place here — a
+  standing robot with the sticks centred is still.
+  `main(argv, input_handler, defaults)` — `defaults` feeds
+  `parser.set_defaults()`, so a wrapper script can change what a flag
+  defaults to and the command line can still override it.
+- `qbi_keyboard_teleop.py` — the same controller with stdin shaped like a
+  gamepad, so a bad motion can be blamed on (or cleared of) the pad. WASD
+  translates, `z`/`c` turns, `ijkl`/`uo` are the gestures (they imply L2,
+  since a terminal cannot report a held modifier). Momentary: a key is
+  "down" while auto-repeat keeps arriving. **Marching in place is ON here**
+  (`defaults={"march_in_place": True}`) — this is the bench tool the
+  foot-lift tuning is done from.
 - `RobotController.ramp_from_measured()` — because servos run unlimited, the
   first command after torque-on would otherwise snap across the gap between
   the robot's real pose and the gait's. The ramp reads measured positions,
@@ -226,7 +302,7 @@ read, but purely as telemetry for the status line.
 ### `qbi_dev_tests` — every test and bench probe
 Hardware-free (run these before landing anything): `test_monitor.py`,
 `test_gait_engine.py`, `test_controller.py`, `test_behaviors.py`,
-`test_bus_direction.py`, `test_ik_math.py`.
+`test_bus_direction.py`, `test_ik_math.py`, `test_keyboard_teleop.py`.
 
 Need a robot: `test_uart_bus.py` (bus bring-up and tuning; `--gpio-only`
 works with no servos), `test_reply_on_wire.py`, `test_servos_hear_us.py`,
@@ -347,8 +423,20 @@ the control loop before raising it.
   hardstop's physical *location*, because hip_aa's stops sit at the
   wide/narrow stance extremes and "outboard" points opposite ways on the two
   sides. hip_fe and knee swing fore/aft, which both sides agree on.
-- `THIGH_MM`/`SHIN_MM` (90/101.7) are not re-measured for the current leg
+- `THIGH_MM`/`SHIN_MM` (90/103) are not re-measured for the current leg
   build. Doesn't affect calibration, does affect IK accuracy when walking.
+- **`COM_OFFSET_MM[0]` is hand-tuned, not measured.** It is +55 (feet plant
+  55mm *forward* of the hips, via `STANCE_X_OFFSET_MM`), while the two
+  recorded measurements say −18 (CAD) and −3.2 (kitchen scales, the
+  procedure in `test_controller_stability_probe.py`). Both predate the
+  current build. It is load-bearing — it sets where the whole support
+  polygon sits, and it is what shrank the body-pose envelope to (8, 3, 8) —
+  so re-run the scales before chasing any fore/aft tipping.
+- **The body-pose gestures are subtle now.** `MAX_BODY_ROLL/PITCH/YAW_DEG`
+  are (8, 3, 8), re-solved against the +55 stance offset. Pitch is nearly
+  gone because `hip_fe`'s lower bound of 0 is a judgment call rather than a
+  measured hardstop; measuring how far it may really go negative is what
+  buys the bow back.
 - No obstacle avoidance. The follow behavior will walk into furniture.
 - Battery monitoring reads servo supply voltage as a proxy; there's no
   dedicated sense line, and the reading sags under load.
@@ -356,22 +444,24 @@ the control loop before raising it.
 - **No fall, tip-over or stuck detection** (removed 2026-08-16). A robot
   that goes over keeps trying to walk until a servo overheats. Deliberate —
   don't add it back without being asked.
-- `test_gait_engine.test_body_only_changes_sides_with_all_four_feet_down`
-  **fails** as of commit 82914a9 — the body shifts ~8.3mm while one foot is
-  airborne against a 0.8mm budget. Pre-existing, in the gait itself, not the
-  layout: the phased sideways shift isn't confined to the all-down gaps.
+- **All seven hardware-free suites pass** (171 tests). The previously noted
+  `test_body_only_changes_sides_with_all_four_feet_down` failure is gone.
+  Note it also passes *vacuously* whenever `BODY_SHIFT_Y_MM` is 0, since
+  then the body never shifts at all — so a green run of that one only means
+  something while the shift is switched on.
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK/behavior/safety/bus change lands, run the six
-  hardware-free suites (96 tests) — all fast, none need a robot, camera, or
+- Before any gait/IK/behavior/safety/bus change lands, run the seven
+  hardware-free suites (171 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_dev_tests/test_monitor.py`,
   `python3 qbi_dev_tests/test_gait_engine.py`,
   `python3 qbi_dev_tests/test_controller.py`,
   `python3 qbi_dev_tests/test_behaviors.py`,
   `python3 qbi_dev_tests/test_bus_direction.py`,
-  `python3 qbi_dev_tests/test_ik_math.py`.
+  `python3 qbi_dev_tests/test_ik_math.py`,
+  `python3 qbi_dev_tests/test_keyboard_teleop.py`.
 - `python3 qbi_dev_tests/test_uart_bus.py` brings up and tunes the servo
   bus; `--gpio-only` works with no servos attached.
 - **A new test goes in `qbi_dev_tests/`**, named `test_*.py`, run by path,

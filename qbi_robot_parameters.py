@@ -42,8 +42,8 @@ is qbi_hardware/servo_driver.py's safe_range_deg().
 # the resistor rework lands; over USB all 12 servos ping at 100%. To go back
 # to the PCB after the rework, set this to "/dev/ttyAMA0" -- transport
 # selection is automatic from the device name.
-SERIAL_PORT = "/dev/ttyUSB0"
-BAUD_RATE = 1_000_000
+SERIAL_PORT = "/dev/ttyAMA0"
+BAUD_RATE = 250_000
 
 #0 is the fastest one servo can move. The range of values can be found in table.py.
 SERVO_SPEED = 0
@@ -84,6 +84,21 @@ BUS_DIRECTION_CHIP = 4
 # 0 until measurement says otherwise -- tune with
 # qbi_dev_tests/test_uart_bus.py, which sweeps this against ping success.
 BUS_TX_TAIL_US = 0.0
+
+# How long a bus read may block waiting for a reply, seconds.
+#
+# THIS BOUNDS THE CONTROL LOOP, not just the read. ServoDriver.poll_one()
+# does one read per 50Hz tick, so a timeout longer than the 20ms tick turns
+# every FAILED read into an overrun. It used to be 0.05 -- 70x the expected
+# reply and 2.5x the whole tick -- and during PCB bring-up, when reads were
+# corrupt, that dropped the measured loop rate from 51Hz to 20Hz. The gait
+# ran at a third speed and looked like a gait problem.
+#
+# The real budget at 1Mbaud: Return_Delay is ~500us and read_state's 21-byte
+# reply is ~210us, so 710us. 5ms is 7x that, and still leaves room for the
+# USB adapter's frame latency, which is milliseconds rather than
+# microseconds. Anything approaching CONTROL_DT (20ms) is a bug.
+BUS_READ_TIMEOUT_S = 0.005
 
 # Servo Return_Delay_Time (control table register 7), in the servo's own
 # units of 2us: how long a servo waits before answering. Raising it is what
@@ -146,7 +161,7 @@ BODY_LENGTH_MM = 185.0
 BODY_WIDTH_MM = 73.0
 HIP_LINK_MM = 42.0
 THIGH_MM = 90.0
-SHIN_MM = 101.7
+SHIN_MM = 103
 
 # BODY_LENGTH_MM / BODY_WIDTH_MM are measured HIP_AA AXIS TO HIP_AA AXIS --
 # front axis to rear axis, and left axis to right axis. Not chassis edges,
@@ -154,19 +169,49 @@ SHIN_MM = 101.7
 # geometric fact, whereas the four hip_aa axes are. Everything in
 # ik_solver.py is expressed relative to the hip joint, which IS that axis.
 
-# Centre of mass in the body frame, measured in CAD at the standing pose:
-# +x forward, +y left, origin at the centre of the hip_aa rectangle.
+# Where each leg's hip_aa axis sits in the BODY frame (mm), indexed
+# FL, FR, RL, RR. Origin is the centre of the hip_aa rectangle, axes are the
+# same REP-103 ones the IK uses: +x forward, +y left, +z up.
 #
-# Measured two independent ways, which agree: 110.5mm behind the FRONT
-# hip_aa axis (= 92.5 - 110.5 = -18.0 from centre), and 18mm behind body
-# centre directly. That agreement also confirms BODY_LENGTH_MM = 185.
+# This is the bridge between the IK's per-leg hip frames and one whole-body
+# frame, and it is what makes a body POSE possible at all: tilting the
+# chassis while the feet stay planted needs every foot expressed in a single
+# shared frame, rotated there, and handed back to its own leg. See
+# gait_engine.body_pose_targets().
+HIP_ORIGINS_MM = (
+    (+BODY_LENGTH_MM / 2, +BODY_WIDTH_MM / 2, 0.0),   # FL
+    (+BODY_LENGTH_MM / 2, -BODY_WIDTH_MM / 2, 0.0),   # FR
+    (-BODY_LENGTH_MM / 2, +BODY_WIDTH_MM / 2, 0.0),   # RL
+    (-BODY_LENGTH_MM / 2, -BODY_WIDTH_MM / 2, 0.0),   # RR
+)
+
+# Centre of mass in the body frame: +x forward, +y left, origin at the
+# centre of the hip_aa rectangle.
 #
 # This is what sets GaitEngine.stance_x_offset_mm: planting the feet the
-# same distance behind the hips centres the support polygon ON the CoM, so
-# all four legs get equal margin instead of the front pair being starved.
+# same distance from the hips centres the support polygon ON the CoM, so
+# all four legs get equal margin instead of one pair being starved.
+#
+# THE x TERM IS HAND-TUNED ON HARDWARE, not measured. It has been walked up
+# 40 -> 55 by how the robot actually behaves, and it is NOT what either
+# earlier measurement said:
+#   - CAD, standing pose:  -18.0  (110.5mm behind the front hip_aa axis)
+#   - two kitchen scales:   -3.2  ((830/1725.1)*170 - 85, the procedure in
+#                                  qbi_dev_tests/test_controller_stability_probe.py)
+# Both of those predate the current build. Treat +55 as the working value
+# and the two above as history -- but if you are chasing a fore/aft tipping
+# problem, re-run the scales first, because a hand-tuned number that has
+# drifted 58mm from its last measurement is a prime suspect.
+#
+# IT IS NOT FREE. Every mm here is spent out of hip_fe's range: the feet
+# plant 55mm forward of the hips, so the thigh already stands 20.6deg
+# swung back, and that is what collapsed the body-pose envelope from
+# (12, 8, 12) to (8, 3, 8). See MAX_BODY_PITCH_DEG.
+#
 # Re-measure after moving the battery, Pi, or camera -- those are the heavy
-# parts and they dominate this number.
-COM_OFFSET_MM = (40.0, 0.0)
+# parts and they dominate this number. The y and z terms are unused: y is
+# assumed 0 by symmetry, and nothing reads z.
+COM_OFFSET_MM = (55.0, 0.0, -25.0)
 
 
 
@@ -247,7 +292,18 @@ SWING_ORDER = ("FL", "RR", "FR", "RL")
 # must be >= 0.75 or swings overlap and two feet lift at once.
 # gait_engine.py re-checks this at import, because the other way to discover
 # it is by dropping the robot.
-WALK_DUTY = 0.8
+#
+# 0.85 rather than the minimum 0.80 because duty is what sizes the
+# all-four-down gap the sideways body shift has to fit inside, and that gap
+# is (1 - 4*(1-duty))/4 of a cycle -- so it grows FAST: 0.05 of a cycle at
+# duty 0.80, 0.10 at 0.85, twice the room for a 0.05 change. At 0.80 the
+# shift gets clamped to a fraction of what is asked for (see
+# BODY_SHIFT_MAX_ACC_MM_S2), and a clamped shift is a stability margin you
+# are not getting.
+#
+# The cost is a SHORTER swing, (1 - duty) of the cycle, which is what the
+# knee's slew rate is sized against -- see WALK_FREQ.
+WALK_DUTY = 0.85
 
 # Cycle frequency, Hz. Chosen from how hard the sideways move has to be, not
 # from how fast we would like to walk: the body translates 2 x
@@ -260,32 +316,109 @@ WALK_DUTY = 0.8
 # SHORTENS the swing) pushes the knee toward its speed limit, and a knee
 # that cannot keep up with hip_fe bends the commanded straight-line foot
 # lift into a visible loop.
+#
+# 0.35 is where BOTH constraints are satisfied at once. Swept through the
+# gait engine and the IK, at WALK_DUTY 0.85 and BODY_SHIFT_Y_MM 15:
+#
+#   duty  freq  granted shift   margin   knee p90    speed
+#   0.80  1.00       0.42mm     0.32mm   2942deg/s2  35.0mm/s   <- what we had
+#   0.80  0.50       4.43mm     3.38mm    743deg/s2  17.5mm/s
+#   0.85  0.50      15.00mm    11.44mm   1443deg/s2  17.5mm/s
+#   0.85  0.35      15.00mm    11.44mm    663deg/s2  12.2mm/s   <- here
+#
+# "margin" is the worst-leg static stability margin; "knee p90" is the
+# angular acceleration the gait demands of the knee away from the
+# liftoff/touchdown transition, against a usable servo ceiling of roughly
+# 1000deg/s2. At 1.0Hz BOTH were failing: the shift was clamped to 3% of
+# what it asked for AND the knee was commanded ~3x what it can deliver.
+#
+# This is slow -- 12mm/s. It is the honest speed of a statically stable
+# crawl on these servos. The lever that buys speed back is fixing the
+# velocity STEP in gait_engine._stroke() (the foot's horizontal velocity
+# jumps at liftoff and touchdown, spiking the knee demand to 5400-15600
+# deg/s2 four times a cycle); do that before raising this.
 WALK_FREQ = 0.35
+
+# -- gait selection --------------------------------------------------------
+
+# Which schedule the engine runs. Changing this changes WHICH FEET LIFT
+# TOGETHER, which is a completely different stability regime -- it is not a
+# tuning knob.
+#
+#   "walk"  4-beat crawl. ONE foot up at a time, three always planted, so
+#           there is a real support TRIANGLE at every instant. Statically
+#           stable: stop the clock anywhere and the robot stands. Phase
+#           offsets are DERIVED from SWING_ORDER, and duty must be >= 0.75
+#           or swings overlap and a second foot lifts.
+#
+#   "trot"  Diagonal pairs (FL+RR, then FR+RL). NOT statically stable: the
+#           two planted feet define a LINE through the centre of mass, so
+#           the support area is zero and the robot is always tipping about
+#           that line, caught by the next footfall. Real trotters get away
+#           with it by being fast -- the tip has no time to develop.
+#
+#           QBi is not fast. The inverted-pendulum time constant at a 150mm
+#           CoM height is ~124ms, and a half cycle at 1Hz is 500ms, so the
+#           tip has ~4 time constants to grow. EXPECT ROCKING. Hold the
+#           robot or use a stand.
+#
+#           What it buys: the swing gets (1-duty) of the cycle, so 50%
+#           instead of the crawl's 20%. Acceleration goes as 1/T^2, so the
+#           demand on the knee drops to ~16% for the same speed. That is
+#           why it is worth trying while the joints are acceleration-bound.
+#
+#           It was tried, and the rocking is exactly as described above --
+#           back on "walk". Note gait_engine reads WALK_FREQ regardless of
+#           which gait is selected, so a trot inherits the crawl's cycle
+#           rate unless you change it deliberately.
+GAIT = "walk"
+
+# Diagonal pairs, half a cycle apart, indexed FL, FR, RL, RR.
+# Do NOT try to reach this by setting WALK_DUTY to 0.5 and leaving the crawl
+# phases alone: those offsets sit a quarter cycle apart, so at duty 0.5 the
+# lifting pairs come out LATERAL half the time (both left legs, then both
+# right). That is a PACE, and it rocks the robot side to side far worse than
+# a trot does. The phases are what make a trot, not the duty.
+TROT_PHASES = (0.0, 0.5, 0.5, 0.0)
+TROT_DUTY = 0.50
+
+# Feet that must stay on the ground, per gait. This is the invariant each
+# schedule exists to provide, and gait_engine checks the ACTIVE gait against
+# it at import -- because the other way to discover a violation is by
+# dropping the robot. 3 is a triangle; 2 is a line and only a trot may.
+GAIT_MIN_FEET_DOWN = {"walk": 3, "trot": 2}
 
 # -- stance geometry (mm) --------------------------------------------------
 
 # Body height, hip axis to ground.
-STAND_HEIGHT_MM = 150.0
+STAND_HEIGHT_MM = 140.0
 SIT_HEIGHT_MM = 70.0
 
 # How far outboard each foot plants. Defaults to the hip link's own length,
 # which is the stance where hip_aa sits at exactly 0.
 STANCE_WIDTH_MM = HIP_LINK_MM
 
-# How far BEHIND its hip_aa axis each foot plants (+x is forward, so this is
-# normally negative).
+# How far FORWARD of its hip_aa axis each foot plants. +x is forward, so the
+# sign follows COM_OFFSET_MM's -- currently +55, i.e. forward. (It was
+# negative back when the CoM was believed to sit behind body centre; the
+# arithmetic never cared which way, only the prose did.)
 #
 # A quadruped's support triangle is bounded by a body diagonal, and both
 # diagonals cross at the polygon's centre -- so a CoM sitting anywhere other
-# than that centre starves two of the four legs. QBi's CoM is 18mm behind
-# the hip rectangle's centre, which is exactly why the FRONT legs were the
-# ones that tipped. Planting the feet the same distance back moves the
-# polygon onto the CoM and evens all four legs out, so this tracks
-# COM_OFFSET_MM by default rather than being tuned independently.
+# than that centre starves two of the four legs. Planting every foot the
+# same distance off its hip translates the whole polygon onto the CoM and
+# evens all four legs out, so this tracks COM_OFFSET_MM by default rather
+# than being tuned independently. Decouple the two and the robot walks with
+# its weight off the middle of its own footprint.
+#
+# Centring the polygon is necessary but NOT sufficient: with the CoM at the
+# polygon's centre it sits exactly ON every support triangle's boundary, so
+# the margin is 0.00mm until BODY_SHIFT_Y_MM leans the body off-centre
+# before each lift. See that parameter.
 #
 # This is an ABSOLUTE foot position in the IK's hip frame, not an adjustment
-# relative to any other pose: solve_leg_ik(x=-18, ...) puts the foot 18.00mm
-# behind the hip_aa axis.
+# relative to any other pose: solve_leg_ik(x=55, ...) puts the foot 55.00mm
+# forward of the hip_aa axis.
 STANCE_X_OFFSET_MM = COM_OFFSET_MM[0]
 
 # Peak sideways body shift. The body leans AWAY from whichever foot is about
@@ -296,19 +429,247 @@ STANCE_X_OFFSET_MM = COM_OFFSET_MM[0]
 # 16mm measures +10.3mm of margin on the worst leg (front legs get +14.1,
 # rear +10.3 -- the gap is the 3mm between the stance setback and the CoM),
 # and costs only ~6deg of hip_aa against a +-30deg limit. 0 disables it.
+#
+# READ THE PARAGRAPH ABOVE BEFORE SETTING THIS TO 0. "Only marginally
+# stable" is not hedging: with the polygon centred on the CoM the margin at
+# zero shift is EXACTLY 0.00mm, and that is geometry, not tuning. The
+# support triangle's long edge IS a diagonal of the footprint rectangle,
+# both diagonals cross at the rectangle's centre, and the CoM is at that
+# centre by construction (STANCE_X_OFFSET_MM tracks COM_OFFSET_MM). So the
+# CoM sits precisely ON the boundary of every one of the four support
+# triangles. Nothing else in the robot supplies a margin -- there is no
+# balance controller, no IMU feedback, no fall detection. This parameter is
+# the entire stability budget.
+#
+# Measured slope on the current geometry: 0.762mm of worst-leg margin per
+# mm of shift, so 15mm -> 11.4mm. It keeps paying up to ~44mm (34mm of
+# margin), past which the footprint's SIDE edge starts binding instead of
+# the diagonal. Raising it is the first thing to try if the robot still
+# rocks -- before anything mechanical.
+#
+# It is also COUPLED: the engine clamps the amplitude to whatever fits in
+# one all-four-down gap, so this number is a request, not a guarantee. See
+# BODY_SHIFT_MAX_ACC_MM_S2, and check GaitEngine.body_shift_limited_by
+# reads None rather than "acc".
 BODY_SHIFT_Y_MM = 15.0
+
+# How violently the body is allowed to make that sideways move.
+#
+# The whole side-to-side swap (2 x BODY_SHIFT_Y_MM) has to fit inside ONE
+# all-four-down gap, and that gap is short: at WALK_DUTY 0.8 it is 0.05 of a
+# cycle, which at WALK_FREQ 0.35 is 143ms. Cramming 30mm into that came out
+# at 394mm/s and 1.4g -- enough to make the planted feet skid and to shake
+# the robot at exactly the moment the shift exists to steady it.
+#
+# GaitEngine treats these as hard limits and reduces the shift's AMPLITUDE
+# until the move fits inside both. It never spends longer than the gap,
+# because moving the body while a foot is already up is the failure the gap
+# exists to prevent. So the real trade is:
+#
+#     amplitude  x  gentleness  x  gait speed  --  pick two.
+#
+# Lower these and the shift gets smoother but smaller (less stability
+# margin). To keep the amplitude AND the gentleness, give the move more
+# time: raise WALK_DUTY (0.85 doubles the gap) or lower WALK_FREQ.
+# GaitEngine.body_shift_limited_by says which limit is biting, and the
+# controller banner prints the amplitude actually in use -- a clamp is never
+# silent.
+# MAX_ACC      g  amplitude  peak vel
+# 13800   1.10     12.2mm       400   ← what you had
+#   8000   0.82      9.0mm       297   ← default now
+#   5000   0.51      5.7mm       186   ← the old bench note called this "fine"
+#   3000   0.31      3.4mm       111
+# 8000mm/s^2 is ~0.8g. The original bench note called ~0.5g fine and ~2.0g
+# "too violent, it would inject the very wobble the shift exists to stop".
+#
+# The amplitude column above is for the OLD timing (duty 0.80, freq 0.35).
+# At the current duty 0.85 / freq 0.35 the gap is 286ms instead of 143ms,
+# and amplitude scales with the SQUARE of the span when acceleration is the
+# binding limit, so the same 3000 now grants 13.6mm of the 15mm asked for
+# and 8000 grants all 15mm with headroom. Which is why both numbers moved
+# together: 3000 alone was never the problem, 3000 inside a 143ms gap was.
+BODY_SHIFT_MAX_VEL_MM_S = 400.0
+BODY_SHIFT_MAX_ACC_MM_S2 = 8000.0
+
+# Shape of the ramp between sides. Both start and end at rest; they differ
+# in what happens at the instant motion begins.
+#   "smoothstep"   3t^2-2t^3.  Acceleration STEPS from 0 to peak at both
+#                  ends -- infinite jerk, and that snap is what you feel.
+#                  Peak velocity 1.5*D/T, peak acceleration 6*D/T^2.
+#   "smootherstep" 6t^5-15t^4+10t^3.  Acceleration is zero at both ends too,
+#                  so the body eases in and out instead of snapping. Slightly
+#                  lower peak acceleration (5.77 vs 6) but 25% higher peak
+#                  velocity (1.875 vs 1.5), so it trades a little top speed
+#                  for a lot of smoothness.
+BODY_SHIFT_PROFILE = "smootherstep"
 
 # -- locomotion authority (mm) ---------------------------------------------
 
-# Full-stick stride length, turn differential, and swing arc height. Forward
-# speed is MAX_STRIDE_MM * WALK_FREQ, so 55mm at 0.5Hz is ~27mm/s -- slow on
-# purpose: this is a statically stable crawl that stops to shift its weight.
+# Full-stick stride length and swing arc height. Forward speed is
+# MAX_STRIDE_MM * WALK_FREQ, so 55mm at 0.5Hz is ~27mm/s -- slow on purpose:
+# this is a statically stable crawl that stops to shift its weight.
 #
 # MAX_STEP_HEIGHT_MM is the other half of the swing-rate budget described at
 # WALK_FREQ: a taller arc means more knee travel in the same swing window.
-MAX_STRIDE_MM = 40.0
-MAX_TURN_MM = 30.0
-MAX_STEP_HEIGHT_MM = 20.0
+MAX_STRIDE_MM = 35.0
+MAX_STEP_HEIGHT_MM = 15.0
+
+# Full-stick SIDEWAYS step length (strafe). Smaller than MAX_STRIDE_MM on
+# purpose: a sideways step is paid for almost entirely by hip_aa, which has
+# only +-30deg to give and is also carrying the stance width and the body
+# lean. At the 140mm standing height, 30mm of strafe costs ~11deg of hip_aa,
+# versus the ~0deg a fore/aft step of the same size costs (that one is
+# absorbed by hip_fe and the knee, which have far more room).
+MAX_STRAFE_MM = 30.0
+
+# Full-stick body rotation, DEGREES OF YAW per step cycle.
+#
+# Degrees, not millimetres, because turning is a real rotation now. It used to
+# be MAX_TURN_MM = 30, "millimetres of extra stride given to the legs on one
+# side" -- pure skid steer, with the lateral part of the motion never
+# commanded at all and the feet scrubbing to make up the difference. The unit
+# only made sense while the turn was a fore/aft fudge.
+#
+# 15deg/cycle is 31.8mm of arc at the current 121.3mm turn radius, so the
+# distance each foot actually travels is near enough unchanged from the old
+# 30mm -- this is a like-for-like swap, not a slower robot. At WALK_FREQ 1.0
+# that is ~15deg/s. There is headroom: 50deg/cycle still clears every safe
+# range, so raise this if it feels timid on the floor.
+MAX_TURN_DEG = 15.0
+
+# Angle each leg's stance stroke is rotated to when turning, degrees from
+# straight fore/aft. None = DERIVE IT from the stance geometry, which is
+# what you want.
+#
+# The derived value is atan2(BODY_LENGTH_MM/2, BODY_WIDTH_MM/2 +
+# STANCE_WIDTH_MM), mirrored by diagonal pair (FL/RR one way, FR/RL the
+# other). That is exactly the tangent to the circle the feet turn about, so
+# deriving it is not a convenience -- it is the condition for the four feet
+# not fighting each other.
+#
+# It tracks the body, which matters with the widening rework coming:
+#     BODY_WIDTH_MM  73 -> 49.7deg     101 -> 45.0deg     120 -> 42.2deg
+# Pin it to a number only to deliberately detune the turn on hardware, and
+# expect the feet to scrub by whatever you are off the derived value.
+TURN_STROKE_ANGLE_DEG = None
+
+
+# Whether the legs keep cycling -- lifting and setting each foot back down
+# where it was -- while the robot stands with nothing commanded.
+#
+# OFF by default. Marching in place was a TUNING aid: it gave a repeatable
+# foot lift to watch while the sync, acceleration and velocity work was going
+# on, and a robot standing perfectly still would have shown none of it. That
+# job is done, and idling in place otherwise just wears twelve servos and
+# makes noise for no reason.
+#
+# qbi_keyboard_teleop turns it back on (--march-in-place), because that is
+# the bench tool the tuning is done from.
+#
+# It is a fade, not a switch: GaitEngine ramps the step arc in and out with
+# the same smoothing the stride uses, so a foot already in the air when the
+# stick is released comes down rather than being dropped.
+MARCH_IN_PLACE = False
+
+# Below this much commanded travel, "walking" counts as "not walking" and
+# the legs settle. Small enough that any real stick input clears it, large
+# enough to swallow a gamepad axis that reads 0.01 instead of 0 after its
+# deadzone.
+MARCH_DEADBAND_MM = 0.5
+
+
+# -- body pose (the static gestures on L2) ---------------------------------
+
+# Full-stick body attitude, degrees, about the REP-103 body axes. The feet
+# stay planted and the CHASSIS moves, so every degree here is spent by the
+# legs -- these are deliberately well inside what the joints could reach.
+#
+# Sign follows the right-hand rule about each positive axis, the same
+# convention ik_solver uses for the joints:
+#   roll  about +x: POSITIVE lifts the LEFT side (so "tilt left" is negative)
+#   pitch about +y: POSITIVE drops the NOSE     (so "tilt forward" is positive)
+#   yaw   about +z: POSITIVE turns LEFT / counter-clockwise seen from above
+#
+# Yaw does not eat into leg extension the way pitch does -- it sweeps the
+# feet around the body rather than reaching them further from it. It DOES
+# scrub the feet across the floor, which is inherent to yawing on planted
+# feet, not a bug, and is part of why this is a static gesture rather than
+# something the gait does.
+#
+# THESE ARE SIZED BY THE COMBINATION, NOT BY EACH AXIS ALONE. Solved against
+# SAFE_RANGE_DEG_BY_JOINT_TYPE over every corner of the envelope at stand
+# heights 115-150mm, which is what test_full_pose_stays_in_safe_range
+# re-checks. On its own each axis could go much further -- roll to 27deg,
+# yaw to 26deg, pitch to 14deg -- but a stick pushed into a corner commands
+# all three at once and they stack.
+#
+# PITCH IS THE TIGHT ONE, and not for the obvious reason. Nose-down raises
+# the REAR hips, and their feet are already planted 55mm AHEAD of them
+# (STANCE_X_OFFSET_MM, the CoM correction), so the rear thigh has to swing
+# forward of vertical to reach -- straight into hip_fe's lower bound of 0.
+# That bound is a judgment call rather than a measured hardstop (see
+# SAFE_RANGE_DEG_BY_JOINT_TYPE); the real stop is 90deg the other way. If a
+# deeper bow is wanted, the thing to establish on hardware is how far hip_fe
+# may actually go negative -- raising the number here without that is how a
+# gesture ends up leaning on a hardstop.
+#
+# THE ENVELOPE SHRANK BECAUSE STANCE_X_OFFSET_MM GREW. The old (12, 8, 12)
+# was solved when the feet planted ~30mm forward of the hips. They now plant
+# 55mm forward (STANCE_X_OFFSET_MM tracks COM_OFFSET_MM, which was
+# hand-tuned up to +55), and that setback is spent out of exactly the same
+# budget the pitch gesture needs. Re-solved against the current +55, in
+# "degrees of room left at the worst corner of the sweep":
+#
+#   roll 12  pitch  8  yaw 12  ->  -13.46   ILLEGAL (rr_hip_fe)
+#   roll 12  pitch  3  yaw 12  ->   -3.17   ILLEGAL
+#   roll 12  pitch  1  yaw 12  ->   +0.57   legal, but knife-edge
+#   roll  8  pitch  3  yaw  8  ->   +2.21   <- here
+#   roll  8  pitch  4  yaw  8  ->   +0.40
+#
+# So the gestures are subtle now. That is the honest envelope, not a
+# conservative one: at (15, 15, 12) the robot was being commanded into
+# 49 out-of-range poses.
+#
+# TO GET THE BOW BACK, measure how far hip_fe may actually go NEGATIVE. It
+# is the binding joint in every row above, and its lower bound of 0 in
+# SAFE_RANGE_DEG_BY_JOINT_TYPE is a judgment call, not a measured hardstop
+# -- the real stop is 90deg the other way. Every degree hip_fe can safely
+# go below zero comes straight back as pitch. Do not widen that bound by
+# guessing; a pose holds its extreme indefinitely, unlike a stride.
+#
+# Re-run test_full_pose_stays_in_safe_range after any change here.
+MAX_BODY_ROLL_DEG = 8.0
+MAX_BODY_PITCH_DEG = 3.0
+MAX_BODY_YAW_DEG = 8.0
+
+# Per-tick blend toward the commanded pose, like GaitEngine's
+# locomotion_smoothing. Lower is smoother and laggier. This one matters more
+# than it looks: releasing L2 commands "level" in a SINGLE tick, so what is
+# tuned here is not the gesture going on -- it is the whole gesture coming
+# off at once, at unlimited servo speed.
+#
+# An exponential blend is fastest on its very first tick, so that peak is
+# what to size against. Measured at the full (12, 8, 12) envelope, standing
+# at 140mm, in peak foot speed on release:
+#     0.20 -> 445 mm/s   0.12 -> 309 mm/s   0.08 -> 232 mm/s   0.05 -> 169
+# For scale, one swing arc already moves a foot at 309 mm/s -- but that is
+# ONE airborne foot, while a pose release moves all four PLANTED ones
+# against the ground at once. 0.08 sits comfortably under that, with a 250ms
+# time constant, which still reads as immediate on the stick.
+BODY_POSE_SMOOTHING = 0.08
+
+
+# -- bark ------------------------------------------------------------------
+
+# Shortest gap between two barks, seconds. CIRCLE on the pad is one press,
+# one bark -- this is not a repeat rate, it is the guard that stops a mashed
+# button firing barks over the top of each other.
+#
+# sounds/dog-bark.mp3 is 1.03s long, so 1.1 is just past the end of one bark:
+# short enough that a deliberate second press still lands, long enough that
+# two never overlap. Playback is fire-and-forget through a detached process,
+# so nothing else prevents the overlap.
+BARK_MIN_GAP_S = 1.1
 
 
 # -- control loop and coordinated motion -----------------------------------
@@ -316,6 +677,29 @@ MAX_STEP_HEIGHT_MM = 20.0
 # The rate the whole input -> gait -> IK -> bus loop runs at.
 CONTROL_HZ = 50.0
 CONTROL_DT = 1.0 / CONTROL_HZ
+
+# Control ticks between servo telemetry reads. 1 = read every tick.
+#
+# WRITES and READS do not need the same rate and never did. Position commands
+# ARE the gait, so they go out every tick. Reads only feed the safety
+# monitor: temperature moves on a timescale of tens of seconds, so refreshing
+# each servo about once a second is ample.
+#
+# poll every   reads/s   per servo   samples in the 5s dropout grace
+#          1     50.0      4.17Hz         20.8
+#          2     25.0      2.08Hz         10.4
+#          4     12.5      1.04Hz          5.2     <- here
+#          8      6.2      0.52Hz          2.6     too thin to judge a servo
+#
+# The floor is set by SafetyMonitor's dropout test, not by temperature: it
+# flags a servo that misses more than dropout_ratio of its reads inside
+# dropout_grace_s, and that verdict needs enough samples to mean something.
+# At 4 there are ~5 per servo per window, which is thin but workable. Going
+# further wants a longer grace period to match.
+#
+# NOTE this does NOT make a marginal bus work. A failed read fails per-BIT;
+# doing fewer of them buys fewer failures, not any successes.
+SERVO_POLL_EVERY_N_TICKS = 4
 
 # Fraction of one control tick each joint is given to finish its move when
 # ServoDriver.command(sync_time=...) is coordinating them.
@@ -337,4 +721,8 @@ CONTROL_DT = 1.0 / CONTROL_HZ
 #
 # Below 1.0 so joints arrive EARLY and hold, rather than racing a deadline
 # with no margin -- a tick that runs long would otherwise leave them short.
+#
+# 0 DISABLES the coordination entirely and puts every joint back on one
+# shared Goal_Velocity -- which is the bowed foot path the whole paragraph
+# above exists to describe. It is not a "no limit" value like SERVO_SPEED=0.
 SYNC_MOVE_FRACTION = 0.8

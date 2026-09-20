@@ -18,12 +18,14 @@ import time
 import serial
 
 from .bus_direction import BusDirection, NullDirection, for_port
+import qbi_robot_parameters as params
 
 
 class PortHandler:
     """Opens the port and moves bytes, managing bus direction as it goes."""
 
-    def __init__(self, port="/dev/ttyAMA0", baud=1_000_000, timeout=0.05,
+    def __init__(self, port="/dev/ttyAMA0", baud=1_000_000,
+                 timeout=params.BUS_READ_TIMEOUT_S,
                  direction=None, transport="auto", tx_tail_us=0.0,
                  verbose=False):
         self.port_name = port

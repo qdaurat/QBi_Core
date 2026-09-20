@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from . import table
 from .port_handler import PortHandler
+import qbi_robot_parameters as params
 from .protocol_packet_handler import (
     BROADCAST_ID,
     ProtocolPacketHandler,
@@ -66,7 +67,8 @@ class FeetechQBi:
     """Driver for a bus of FeeTech STS3215 servos."""
 
     def __init__(self, port="/dev/ttyAMA0", baud=1_000_000, servo_ids=(),
-                 timeout=0.05, transport="auto", tx_tail_us=0.0,
+                 timeout=params.BUS_READ_TIMEOUT_S, transport="auto",
+                 tx_tail_us=0.0,
                  direction=None):
         # self.servo_ids isn't read anywhere in this class or by any caller
         # (every real caller passes explicit IDs to each method instead) --
