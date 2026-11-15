@@ -672,6 +672,40 @@ BODY_POSE_SMOOTHING = 0.08
 BARK_MIN_GAP_S = 1.1
 
 
+# -- eyes (OLED) -----------------------------------------------------------
+
+# Two 0.96" SSD1306 128x64 panels mounted PORTRAIT, on the Pi's I2C bus 1
+# (the same SDA/SCL header pins as the IMU). Keyed by the ROBOT's own
+# left/right eye. A panel that does not answer is skipped, so one eye runs
+# fine on its own.
+#
+# Both panels ship at 0x3C, so the second one needs its address resistor
+# moved: on the back of the board, from the "0x78" pads to "0x7A" (those are
+# 8-bit labels; Linux calls them 0x3C / 0x3D).
+#
+# "pins" is which side the module's 4-pin header is on, looking at the robot
+# from the FRONT. The wrong one shows that eye upside down, which is easy to
+# miss on a symmetric eye -- check with:
+#   python3 -m qbi_eyes.qbi_eyes --test-pattern
+EYES_I2C_BUS = 1
+EYES_PANELS = {
+    "left": {"address": 0x3C, "pins": "left"},
+    "right": {"address": 0x3D, "pins": "left"},
+}
+
+# Panel brightness, 0-255. Moderate on purpose: these OLEDs burn in, and the
+# white of the eye sits on the same pixels for hours.
+EYES_CONTRAST = 0x7F
+
+# Frame rate while something moves. Resting eyes draw nothing at all, and a
+# slow bus costs frames, never speed -- every animation is time-based.
+EYES_FPS = 30.0
+
+# The Linux *abstract* socket the running eyes listen on. The leading NUL
+# means there is no file: nothing to clean up after a crash, no permissions.
+EYES_SOCKET = "\0qbi_eyes"
+
+
 # -- control loop and coordinated motion -----------------------------------
 
 # The rate the whole input -> gait -> IK -> bus loop runs at.

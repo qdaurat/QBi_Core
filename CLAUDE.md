@@ -53,6 +53,12 @@ camera, a gait engine, and the servo bus.
   HDMI and there is no `~/.asoundrc`, so anything played without an explicit
   device goes to HDMI -- always resolve the card by name via
   `qbi_monitor.voice`.
+- **Eyes**: 2x 0.96" SSD1306 128x64 OLEDs (Hosyond, white), mounted
+  **portrait**, on I2C bus 1 alongside the IMU. Both ship at **0x3C**; the
+  second needs its address resistor moved to 0x3D. Only one is fitted so
+  far (0x3C, the left eye). The bus runs at the Pi's default **100 kHz**
+  (no `i2c_arm_baudrate` in config.txt), which is what limits the eyes —
+  see `qbi_eyes`.
 - **Custom PCB**: user will provide a KiCad project later, for power
   delivery and fusing. The IMU is already wired to the header in the
   meantime.
@@ -67,6 +73,7 @@ QBi_Core/
 ├── qbi_vision/         camera, detection, tracking
 ├── qbi_behavior/       teleop controller, looking-for-person, following-person
 ├── qbi_monitor/        battery, servo health, voice alerts
+├── qbi_eyes/           animated OLED eyes; one process owns both panels
 ├── qbi_factory_setup/  one-off servo ID assignment / homing / camera calibration
 ├── qbi_dev_tests/      ALL tests and bench probes — nothing else holds tests
 ├── sounds/             dog-bark.mp3 (used) + spares
@@ -299,10 +306,75 @@ read, but purely as telemetry for the status line.
 - `qbi_following_person.py` — proportional turn-and-approach on bearing and
   closeness, with a lost-target grace period. Optional bark.
 
+### `qbi_eyes` — animated OLED eyes
+One process (`qbi_eyes.py`, eventually started at boot) owns both panels;
+everything else sends it one-line commands. **Stdlib only** — no PIL, no
+numpy, nothing to pip install — and cheap: measured **0.15% of one core**
+idling (blinks + glances) and **0.5%** with a mood change + blink every
+1.3 s, 14 MB RSS, at `nice 10`.
+
+- `renderer.py` — one eye is **128 rows of 64-bit ints**, every shape a run
+  of set bits. The outline is a superellipse (`EYE_ROUNDNESS`: 2 = oval,
+  3 = potato, 4 = rounded rectangle). The top lid is a tilted **arch**
+  (`LID_BEND`), not a line. **No hard corners**: the white is drawn
+  `SMOOTH_PX` smaller and grown back by bit-shift dilation (a morphological
+  opening), which rounds every place a lid meets the outline. That costs
+  ~0.5 ms a frame, so the white is `lru_cache`d — a glance, where only the
+  pupil moves, is ~0.06 ms. A shut eye skips the smoothing so it stays a
+  line. Portrait canvas 64x128, drawn as seen from the FRONT.
+  **Canvas +x = your right = the robot's LEFT** (the REP-103 +y), so
+  `gaze_x +1` / `look 1 0` sends both pupils to the robot's left. Lid slant
+  is measured *outward*, so one mood mirrors between the eyes — but **gaze
+  is not mirrored**: mirroring the image would make the pupils cross.
+  Both are pinned by tests.
+- `ssd1306.py` — the driver, straight to `/dev/i2c-N` (`os` + `fcntl`).
+  Portrait row y *is* chip column y, so packing is a join and 8 slices.
+  Orientation is done by the chip (segment remap / COM scan):
+  `EYES_PANELS[eye]["pins"]` is the side the header is on, seen from the
+  front — `"left"` is **confirmed upright** on the real panel. It sends only
+  the changed windows, in 128-byte writes so the IMU can get a word in,
+  exposes `.available`, and re-inits itself after a write error.
+- `eye_shape.py` (the 8 numbers per eye), `moods.py`, `gestures.py` —
+  **adding a mood or a gesture is one dict entry**; its `--<mood>` flag,
+  `--play <gesture>` and socket command appear on their own. Gestures are
+  `(seconds, overrides)` keyframes on top of the mood, ending on `{}`.
+- `animator.py` — every change is an eased, time-based tween from the
+  current pose, so a slow bus drops frames, never speed. **Resting eyes
+  render nothing**: `step()` returns how long to sleep, and waiting on the
+  socket is the sleep.
+- `idle_life.py` — blink every 2–6 s (15% doubles), glance every 1.5–5 s,
+  an idle gesture every 20–60 s. An external `look` pauses the wandering
+  for 3 s; blinking never pauses.
+- `command_link.py` — Linux **abstract** UNIX datagram socket
+  (`params.EYES_SOCKET`, no file). `EyesClient.send()` is non-blocking and
+  returns False when no eyes are running, so it is safe from the 50Hz loop.
+  Commands: a mood, a gesture, `look X Y`, `center`.
+- `qbi_eyes.py` — with no flags it runs the eyes. Run it again while they
+  are up and it **forwards** `--<mood>` / `--play` / `--look` to the running
+  process and exits. `--ascii` draws in the terminal (no panel), plus
+  `--demo`, `--still`, `--test-pattern` (arrow UP + bar on the robot's left;
+  run it for every new panel). SIGTERM closes the eyes and turns the panels
+  off — an SSD1306 otherwise holds its last frame forever.
+- **I2C at 100 kHz is the bottleneck, not the CPU.** A glance costs ~9 ms a
+  frame, but a blink frame is up to 840 bytes = ~76 ms *per panel*, so with
+  two panels a blink gets choppy (still the right length — tweens are
+  time-based). `dtparam=i2c_arm_baudrate=400000` in
+  `/boot/firmware/config.txt` would cut that 4x; not applied, because it
+  changes the IMU's bus too.
+- **Burn-in**: SSD1306s burn in on static white, hence the moderate
+  `EYES_CONTRAST`. A sleep mode is the natural next mitigation.
+- **Not done yet.** *Boot service*: `python3 -m qbi_eyes.qbi_eyes` from the
+  repo root, `Restart=always`. `/dev/i2c-1` is `root:dialout` and the user
+  is not in `dialout` — it opens today only through the login session's
+  ACL, which a boot service will not have. *Behavior hooks*: nothing sends
+  commands yet (natural ones: follow → `look <bearing>`, bark → `angry`,
+  search → `look_around`, lost target → `confused`).
+
 ### `qbi_dev_tests` — every test and bench probe
 Hardware-free (run these before landing anything): `test_monitor.py`,
 `test_gait_engine.py`, `test_controller.py`, `test_behaviors.py`,
-`test_bus_direction.py`, `test_ik_math.py`, `test_keyboard_teleop.py`.
+`test_bus_direction.py`, `test_ik_math.py`, `test_keyboard_teleop.py`,
+`test_eyes.py`.
 
 Need a robot: `test_uart_bus.py` (bus bring-up and tuning; `--gpio-only`
 works with no servos), `test_reply_on_wire.py`, `test_servos_hear_us.py`,
@@ -444,7 +516,7 @@ the control loop before raising it.
 - **No fall, tip-over or stuck detection** (removed 2026-08-16). A robot
   that goes over keeps trying to walk until a servo overheats. Deliberate —
   don't add it back without being asked.
-- **All seven hardware-free suites pass** (171 tests). The previously noted
+- **All eight hardware-free suites pass** (189 tests). The previously noted
   `test_body_only_changes_sides_with_all_four_feet_down` failure is gone.
   Note it also passes *vacuously* whenever `BODY_SHIFT_Y_MM` is 0, since
   then the body never shifts at all — so a green run of that one only means
@@ -452,8 +524,8 @@ the control loop before raising it.
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK/behavior/safety/bus change lands, run the seven
-  hardware-free suites (171 tests) — all fast, none need a robot, camera, or
+- Before any gait/IK/behavior/safety/bus change lands, run the eight
+  hardware-free suites (189 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_dev_tests/test_monitor.py`,
   `python3 qbi_dev_tests/test_gait_engine.py`,
@@ -461,7 +533,8 @@ the control loop before raising it.
   `python3 qbi_dev_tests/test_behaviors.py`,
   `python3 qbi_dev_tests/test_bus_direction.py`,
   `python3 qbi_dev_tests/test_ik_math.py`,
-  `python3 qbi_dev_tests/test_keyboard_teleop.py`.
+  `python3 qbi_dev_tests/test_keyboard_teleop.py`,
+  `python3 qbi_dev_tests/test_eyes.py`.
 - `python3 qbi_dev_tests/test_uart_bus.py` brings up and tunes the servo
   bus; `--gpio-only` works with no servos attached.
 - **A new test goes in `qbi_dev_tests/`**, named `test_*.py`, run by path,
