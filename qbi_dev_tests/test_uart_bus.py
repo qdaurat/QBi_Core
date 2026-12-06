@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bring up and tune the servo bus over the custom PCB's UART link.
+"""Bring up and tune the servo bus over QBi_PHAT's UART link.
 
     python3 qbi_dev_tests/test_uart_bus.py            # full check
     python3 qbi_dev_tests/test_uart_bus.py --gpio-only  # no servos needed
@@ -8,7 +8,7 @@
     python3 qbi_dev_tests/test_uart_bus.py --sweep      # tune tx_tail_us
     python3 qbi_dev_tests/test_uart_bus.py --set-return-delay
 
-Run this FIRST after wiring the PCB, before trusting any other hardware
+Run this FIRST after fitting the PHAT (after the bring-up guide's stage E), before trusting any other hardware
 script. It works up the stack in the order things can break:
 
     environment  -> is the UART actually free, or is Linux using it?
@@ -81,6 +81,23 @@ def check_environment(port):
     except OSError:
         pass
 
+    # ",ctsrts" on the uart0 overlay hands GPIO17 -- our BUS_DIR pin -- to
+    # the UART as RTS, which then fights the software direction control.
+    try:
+        config = Path("/boot/firmware/config.txt").read_text()
+        overlays = [ln.strip() for ln in config.splitlines()
+                    if ln.strip().startswith("dtoverlay=uart0")]
+        if any("ctsrts" in ln for ln in overlays):
+            print("   FAIL  uart0 overlay has ,ctsrts -- GPIO17 (BUS_DIR) is "
+                  "taken by the UART as RTS")
+            print("         use plain dtoverlay=uart0-pi5 in config.txt and "
+                  "reboot")
+            ok = False
+        elif overlays:
+            print(f"   ok    {overlays[0]} (no ctsrts)")
+    except OSError:
+        pass
+
     try:
         import serial
         probe = serial.Serial(port, params.BAUD_RATE, timeout=0.05)
@@ -144,22 +161,22 @@ def check_gpio(gpio, chip):
 # -- servos ---------------------------------------------------------------
 
 def check_echo(port, gpio, chip):
-    """Do we hear our own transmission come back off DATA_LINE?
+    """Do we hear our own transmission come back off the bus (TP5)?
 
     The single most useful test on this bus, because it bisects the fault
-    cleanly. The Pi's RX taps DATA_LINE through the divider, and the buffer
-    drives DATA_LINE while we transmit -- so a correct link MUST feed our own
-    bytes back at us.
+    cleanly. On QBi_PHAT, U9 passes the bus to the Pi's RX all the time and
+    U8 drives the bus while BUS_DIR is high -- so a correct link MUST feed
+    our own bytes back at us.
 
-        echo present -> Pi TX reaches the wire, OE polarity is right, the
-                        divider works, and the baud rate is clean. Everything
-                        on our side is proven; look servo-side.
+        echo present -> Pi TX reaches the bus through U8, BUS_DIR polarity is
+                        right, U9 passes it back, and the baud rate is clean.
+                        Everything on our side is proven; look servo-side.
         echo absent  -> the fault is on our side, before the servos are even
                         involved.
 
-    It does NOT prove servo power: the buffer's VCC comes from a node shared
-    with the Pi's own 5V rail, so a flat or disconnected battery gives a
-    perfect echo and zero servo replies.
+    It does NOT prove a servo has power: U8/U9 run from +5V_HAT and 3V3, so
+    a servo whose header pin 2 (VSYS) or cable is open still gives a perfect
+    echo and zero replies.
     """
     import serial
     import lgpio
@@ -193,10 +210,10 @@ def check_echo(port, gpio, chip):
 
     if driven.startswith(pattern):
         print(f"   ok    {len(pattern)} bytes returned intact -- TX, OE "
-              f"polarity, divider and baud all good")
+              f"polarity, U8/U9 and baud all good")
         if undriven:
-            print("   warn  bytes also came back with the buffer DISABLED; "
-                  "OE may not be gating anything")
+            print("   warn  bytes also came back with U8 DISABLED; "
+                  "BUS_DIR may not be gating anything")
         return True
 
     if driven:
@@ -205,12 +222,13 @@ def check_echo(port, gpio, chip):
         print("         signal integrity or a baud mismatch on our own loopback")
     else:
         print("   FAIL  no echo -- our own bytes never came back")
-        print("         TX may not reach DATA_LINE (buffer/OE wiring), RX may")
-        print("         not tap it (divider), or GPIO14/15 aren't routed to")
-        print("         the UART at all")
+        print("         TX may not reach the bus (U8, R23, BUS_DIR), RX may")
+        print("         not hear it (U9, R24), or GPIO14/15 aren't routed to")
+        print("         the UART (uart0-pi5 overlay; a pinctrl/gpioset session")
+        print("         since boot also leaves them as GPIOs -- reboot)")
         if undriven:
-            print("         NOTE: echo appeared with the buffer DISABLED -- "
-                  "OE polarity looks inverted")
+            print("         NOTE: echo appeared with U8 DISABLED -- "
+                  "BUS_DIR polarity looks inverted")
     return False
 
 
@@ -220,12 +238,12 @@ def scan_bus(port, gpio, chip, bauds, ids):
     For when nothing responds at the configured settings: separates "wrong
     ID / wrong baud" from "nothing is alive on this wire".
 
-    Baud is the interesting axis on the PCB. A meter can confirm a reply is
-    on the wire and still tell you nothing about whether its EDGES arrive in
-    time: at 1Mbaud a bit is 1us, and a ~1k pull-up driving a 12-servo daisy
-    chain of a few hundred pF takes a large fraction of that to swing. If
-    replies decode at 250k but not 1M, the fault is slew rate, not level,
-    and no amount of further divider tuning will fix it.
+    Baud is the interesting axis. A meter can confirm a reply is on the wire
+    and still tell you nothing about whether its EDGES arrive in time: the
+    bus rises through R25 (10k) against the servos' own pull-ups and a
+    daisy chain of a few hundred pF. If replies decode at a low baud but not
+    a high one, the fault is slew rate, not level. (This was V1's failure,
+    with its 1k/2k RX divider.)
 
     The release below is TIMED, not tcdrain. This used to call ser.flush()
     and drop OE straight after, which is precisely what
@@ -470,61 +488,39 @@ def _explain_silent_bus():
     """Nothing answered, but our own loopback is fine. Say what that means.
 
     The echo passing rules out every fault on the Pi side, so the remaining
-    causes are all electrical and downstream of the buffer output.
+    causes are settings, cabling, or the servo end of the bus.
     """
     print("\n" + "-" * 52)
     print("The loopback echo passes but no servo answers. That rules out the")
-    print("Pi, the UART, the direction pin, the buffer and the baud rate --")
-    print("the fault is downstream of the buffer output. In likelihood order:")
+    print("Pi, the UART, BUS_DIR, U8/U9 and the Pi's baud rate. In likelihood")
+    print("order:")
     print()
-    print("  1. SERVO POWER. Measure V_SERVO at a servo connector (J2-J5")
-    print("     pin 2) to GND -- expect battery voltage, ~7.4V. If it reads")
-    print("     0V, check the battery connection and the F1 fuse.")
-    print("     NOTE: a good echo does NOT prove servo power. The buffer's")
-    print("     5V comes from a node shared with the Pi's own 5V rail, so a")
-    print("     disconnected battery looks exactly like this.")
+    print(f"  1. BAUD / ID. The servos must be at {params.BAUD_RATE} baud")
+    print("     (params.BAUD_RATE) and at the ids in params.SERVO_IDS.")
+    print("     --scan sweeps both; qbi_factory_setup/qbi_feetech_scan.py")
+    print("     --baud N tries one baud at a time.")
     print()
-    print("  2. RISE TIME ON DATA_LINE -- the confirmed failure on")
-    print("     this board (diagnosed 2026-08, after the 4.7k/8.2k +")
-    print("     2.2k rework). Levels are FINE now; edges are not.")
-    print("     Measured, not assumed:")
-    print("       - line idles 4.3V, 2.7V at the Pi -- comfortably over")
-    print("         the RP1's 2.31V VIH. The model says 4.27V from the")
-    print("         pull-up and divider ALONE, so the servos' own")
-    print("         pull-ups contribute nothing (the old note claiming")
-    print("         ~0.5k to 3V was wrong).")
-    print("       - the Pi's baud is +0.04% -- not a clock problem.")
-    print("       - test_rx_bytes gets 30 bytes of GARBAGE from a real")
-    print("         id and SILENCE from a ghost, so replies arrive and")
-    print("         are mis-sampled, not missing.")
-    print("     Why: the servo pulls DOWN hard but releases UP, so the")
-    print("     rising edge charges the bus through the pull-up.")
-    print("     2.2k against ~12.9k of divider and ~300pF of bus is a")
-    print("     1.9k Thevenin, and reaching VIH takes ~1070ns -- LONGER")
-    print("     THAN A 1000ns BIT at 1Mbaud. An isolated high bit can")
-    print("     never get there; only runs of them do, which is exactly")
-    print("     the pattern in the corruption.")
-    print("     Fix: pull-up 2.2k -> ~470R (or tack 560R/680R across")
-    print("     the 2.2k). Rise drops to ~190ns, 19% of a bit; the")
-    print("     servo then sinks ~11mA and the Pi idles at 3.07V, both")
-    print("     fine. Fallback if that is not enough: run the bus at")
-    print("     500kbaud, which doubles the bit against the same RC.")
-    print("  3. DATA_LINE not reaching the servos at all -- a broken trace")
-    print("     between the buffer output (1Y) and J2-J5 pin 3 gives a")
-    print("     perfect echo and total silence too.")
+    print("  2. SERVO POWER. J4-J8 pin 2 = VSYS (~7.4V), pin 1 = GND. On the")
+    print("     PHAT the Pi and the servos share VSYS, so if the Pi runs the")
+    print("     rail is up -- suspect the header joint or the servo cable.")
     print()
-    print("  4. Servo cables not seated in J2-J5.")
+    print("  3. CABLE ORDER. Pin 1 (GND) toward the board edge, pin 3 = data.")
+    print("     J4-J8 are turned 180 deg on purpose; V1 cables fit as-is.")
     print()
-    print("  To split 'replies unreadable' from 'not replying at all', run")
-    print("  test_servos_hear_us.py: a broadcast torque pulse needs no read")
-    print("  path at all -- stiff legs prove the servos hear us, so the")
-    print("  fault is purely on the receive side.")
+    print("  4. RETURN DELAY. The software turnaround relies on")
+    print(f"     Return_Delay_Time = {params.BUS_RETURN_DELAY} "
+          "(--set-return-delay writes it).")
+    print("     A fresh servo at the factory value may answer before we")
+    print("     release the bus.")
     print()
-    print("  test_rx_bytes.py dumps what the UART actually received,")
-    print("  which separates 'too low' (all 0x00) from 'mis-sampled'")
-    print("  (garbage) -- a meter cannot. --scan sweeps ids and bauds,")
-    print("  but note the servos only speak 1Mbaud, so the lower-baud")
-    print("  rows prove nothing unless you reconfigure them first.")
+    print("  5. RECEIVE PATH. The bring-up guide's E4 proves U9 statically")
+    print("     (bus low -> GPIO15 low). test_rx_bytes.py dumps what the")
+    print("     UART actually received from a real reply: all 0x00 = levels")
+    print("     too low, garbage = edges too slow.")
+    print()
+    print("  test_servos_hear_us.py splits 'replies unreadable' from 'not")
+    print("  hearing us': a broadcast torque pulse needs no read path, so")
+    print("  stiff legs prove the servos hear us.")
     print("  Or plug the USB adapter back in (--port /dev/ttyUSB0) to")
     print("  confirm the servos themselves are still alive.")
 

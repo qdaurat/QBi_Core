@@ -359,5 +359,5 @@ python3 qbi_dev_tests/test_ik_math.py   # IK invariants
 95 tests, all hardware-free — no servos, no camera, no IMU. Everything in
 [qbi_dev_tests/](qbi_dev_tests/) lives there, including the bench probes
 (`test_uart_bus.py`, `test_reply_on_wire.py`, `test_servos_hear_us.py`,
-`sweep_servo.py`, `hold_gpio4.py`, `test_joystick.py`,
+`sweep_servo.py`, `hold_bus_dir.py`, `test_joystick.py`,
 `test_controller_stability_probe.py`), which *do* need a robot attached.

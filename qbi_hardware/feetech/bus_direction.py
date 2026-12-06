@@ -7,24 +7,37 @@ has to decide who is driving it right now:
 hardware, and never echoes what we send back at us. Nothing to do:
 `NullDirection`.
 
-**Custom PCB over the Pi's UART** (`/dev/ttyAMA0`) -- an SN74AHCT126 bus
-buffer sits between the Pi's TX and the servo line, and its output-enable is
-wired to GPIO4. Software owns the turnaround now:
+**QBi_PHAT over the Pi's UART** (`/dev/ttyAMA0`, GPIO14/15) -- the bus is
+5 V, pulled up by R25 (10k) and clamped by D4. Two NXU0101 single-bit
+translators sit between it and the Pi's 3.3 V pins:
 
-    GPIO4 HIGH -> buffer drives DATA_LINE     (we transmit)
-    GPIO4 LOW  -> buffer output is high-Z     (a servo may reply)
+    U8 (TX)  Pi TXD -> bus, output-enable on BUS_DIR
+    U9 (RX)  bus -> Pi RXD, always enabled
 
+BUS_DIR is GPIO17 (J1 pin 11; params.BUS_DIRECTION_GPIO). Software owns the
+turnaround:
+
+    BUS_DIR HIGH -> U8 drives the bus          (we transmit)
+    BUS_DIR LOW  -> U8 output is high-Z        (a servo may reply)
+
+R22 (100k) holds BUS_DIR low while the Pi boots, so the bus starts released.
 Two consequences follow from the schematic and both are handled here:
 
 1. The flip to LOW must land AFTER our last stop bit is physically on the
-   wire and BEFORE the servo starts answering. `tcdrain` covers the first
-   half; `Return_Delay_Time` on the servo buys room for the second.
+   wire and BEFORE the servo starts answering. PortHandler times the release
+   from the packet's wire time; `Return_Delay_Time` on the servo buys room
+   for the second half.
 
-2. **We hear ourselves.** The Pi's RX taps DATA_LINE through the
-   1k/2k divider, and the buffer is driving DATA_LINE while we transmit --
-   so every byte we send lands back in our own RX buffer. It has to be
-   consumed before the real reply is read, hence `echoes`.
+2. **We hear ourselves.** U9 passes the bus to the Pi's RX all the time, and
+   U8 is driving the bus while we transmit -- so every byte we send lands
+   back in our own RX buffer. It has to be consumed before the real reply is
+   read, hence `echoes`.
+
+V1 board history: an SN74AHCT126 with OE on GPIO4 and a 1k/2k RX divider,
+whose marginal receive levels are what QBi_PHAT replaced.
 """
+
+import qbi_robot_parameters as params
 
 # GPIO level meanings, named so call sites don't read as magic numbers.
 TRANSMIT = 1
@@ -76,7 +89,7 @@ class NullDirection(BusDirection):
 
 
 class GpioDirection(BusDirection):
-    """Drives the SN74AHCT126's output-enable from a Pi GPIO.
+    """Drives the bus driver's output-enable (U8 on QBi_PHAT) from a Pi GPIO.
 
     Idles in RECEIVE. That matters on both ends of the object's life: a bus
     left in TRANSMIT is a bus no servo can answer on, so a crash or a plain
@@ -86,9 +99,9 @@ class GpioDirection(BusDirection):
     echoes = True
     name = "uart"
 
-    def __init__(self, gpio=4, chip=4, verbose=True):
-        self.gpio = gpio
-        self.chip = chip
+    def __init__(self, gpio=None, chip=None, verbose=True):
+        self.gpio = params.BUS_DIRECTION_GPIO if gpio is None else gpio
+        self.chip = params.BUS_DIRECTION_CHIP if chip is None else chip
         self.verbose = verbose
         self._handle = None
         self._import_error = None
@@ -135,8 +148,9 @@ class GpioDirection(BusDirection):
             self._handle = None
             raise RuntimeError(
                 f"could not claim GPIO{self.gpio} on gpiochip{self.chip}: {exc}\n"
-                f"Check that you are in the 'gpio' group and that nothing else "
-                f"holds the pin.") from exc
+                f"Check that you can open /dev/gpiochip{self.chip} (on this Ubuntu "
+                f"image the header chip belongs to 'dialout') and that nothing "
+                f"else holds the pin.") from exc
 
         if self.verbose:
             print(f"BusDirection: GPIO{self.gpio} on gpiochip{self.chip}, "
@@ -171,15 +185,18 @@ class GpioDirection(BusDirection):
             self._handle = None
 
     def describe(self):
-        return f"uart half-duplex, OE on GPIO{self.gpio} (gpiochip{self.chip})"
+        return (f"uart half-duplex, BUS_DIR on GPIO{self.gpio} "
+                f"(gpiochip{self.chip})")
 
 
-def for_port(port_name, gpio=4, chip=4, transport="auto", verbose=True):
+def for_port(port_name, gpio=None, chip=None, transport="auto",
+             verbose=True):
     """Pick the right direction strategy for a serial device.
 
     `transport` is "auto" (decide from the device name), "usb", or "uart".
     Auto-detection exists so that plugging the USB adapter back in and
-    passing --port /dev/ttyUSB0 just works, with no other flags.
+    passing --port /dev/ttyUSB0 just works, with no other flags. gpio/chip
+    default to params.BUS_DIRECTION_GPIO / BUS_DIRECTION_CHIP.
     """
     transport = (transport or "auto").lower()
 

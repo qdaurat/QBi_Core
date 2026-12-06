@@ -182,6 +182,65 @@ def test_silent_servo_detected_only_after_grace():
     assert health.check(now=10.0).silent == ["j0"]
 
 
+SIX = [f"j{i}" for i in range(6)]
+SIX_IDS = [11, 12, 13, 21, 22, 23]
+TWO_CHAINS = {"FL": [0, 1, 2], "FR": [3, 4, 5]}
+
+
+def feed(health, silent, until=10.0, step=0.25):
+    """Poll every servo every `step` s; those in `silent` never answer."""
+    t = 0.0
+    while t <= until:
+        for i in range(len(health.joint_names)):
+            health.note(i, None if i in silent else StubServoState(), now=t)
+        t += step
+    return health.check(now=until)
+
+
+def test_a_whole_silent_chain_is_reported_as_its_cable():
+    """Three servos going quiet together is one cable or header, and the
+    report should say so rather than leave the reader to spot it."""
+    health = ServoHealthMonitor(joint_names=SIX, servo_ids=SIX_IDS,
+                                chains=TWO_CHAINS)
+    report = feed(health, silent={0, 1, 2})
+    assert report.silent_chains == ["FL"], report.silent_chains
+    assert report.silent == ["j0", "j1", "j2"]
+    assert "whole FL chain" in report.reason and "cable" in report.reason
+    assert "j3" not in report.reason
+
+
+def test_one_silent_servo_is_named_with_its_id_and_how_long():
+    health = ServoHealthMonitor(joint_names=SIX, servo_ids=SIX_IDS,
+                                chains=TWO_CHAINS)
+    feed(health, silent=set(), until=2.0)           # everyone answers first
+    t = 2.25
+    while t <= 12.0:                                 # then j4 drops out
+        for i in range(6):
+            health.note(i, None if i == 4 else StubServoState(), now=t)
+        t += 0.25
+    report = health.check(now=12.0)
+    assert report.silent_chains == [], "one servo is not a chain fault"
+    assert "j4 (id 22)" in report.reason, report.reason
+    assert "last reply" in report.reason and "misses in a row" in report.reason
+
+
+def test_partly_silent_chain_lists_servos_not_the_chain():
+    health = ServoHealthMonitor(joint_names=SIX, servo_ids=SIX_IDS,
+                                chains=TWO_CHAINS)
+    report = feed(health, silent={3, 4})
+    assert report.silent_chains == []
+    assert "j3 (id 21)" in report.reason and "j4 (id 22)" in report.reason
+
+
+def test_hottest_servo_is_named():
+    health = ServoHealthMonitor(joint_names=SIX, servo_ids=SIX_IDS)
+    for i in range(6):
+        health.note(i, StubServoState(temperature=60 if i == 5 else 35))
+    report = health.check()
+    assert report.hottest == "j5 (id 23)" and report.hottest_c == 60
+    assert "j5 (id 23)" in health.summary()
+
+
 def test_cooled_below_warn_gates_recovery():
     health = ServoHealthMonitor(joint_names=["j0"])
     health.max_temp_c, health.warn_temp_c, health.stop_temp_c = 70, 55, 65

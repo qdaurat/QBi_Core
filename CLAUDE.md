@@ -22,51 +22,173 @@ camera, a gait engine, and the servo bus.
 
 ## Hardware
 - **Actuators**: 12x FeeTech STS3215 7.4V smart servos, serial bus protocol
-  (not PWM), at 1,000,000 baud. Servo IDs are
+  (not PWM), at `params.BAUD_RATE` = **250 000 baud**. They were really at 1 Mbaud
+  until 2026-12-05 (params had said 250k since 51ded98 without the servos
+  following); all 12 were moved to 250k that day and verified (Baud_Rate 2,
+  Lock 1, Return_Delay 250). 1M is reachable only with the release margin
+  at about -10 us (window -15..0, measured), which is why 250k was chosen. Servo IDs are
   `11,12,13, 21,22,23, 31,32,33, 41,42,43` (leg x joint) — **not** 1-12.
-- **Servo bus is now the Pi's own UART**, through the custom PCB:
-  `/dev/ttyAMA0` (GPIO14/15), with an SN74AHCT126 buffer level-shifting
-  3.3V→5V. Its output-enable is **GPIO4** (gpiochip4, `pinctrl-rp1`), so
-  software owns the half-duplex turnaround — see `qbi_hardware/feetech/bus_direction.py`.
-  Two consequences: the bus **echoes our own transmissions** back (the Pi's
-  RX taps the same wire), and `/dev/ttyAMA0` ships as a **Linux serial
-  console** that must be disabled or it fights the servos:
-  `sudo systemctl disable --now serial-getty@ttyAMA0.service` plus removing
-  `console=serial0,115200` from `/boot/firmware/cmdline.txt`.
+- **Servo bus is the Pi's own UART through the QBi_PHAT V0 HAT**:
+  `/dev/ttyAMA0` (GPIO14/15, `dtoverlay=uart0-pi5`, **no `,ctsrts`** — that
+  would hand GPIO17 to the UART as RTS). The bus is 5 V (R25 10k pull-up, D4
+  clamp). NXU0101 translators: **U8** drives Pi TX onto the bus while
+  **BUS_DIR = GPIO17** (J1 pin 11, gpiochip4 `pinctrl-rp1`) is HIGH; **U9**
+  passes the bus to Pi RX all the time. R22 holds BUS_DIR low at boot, so the
+  bus starts released. Software owns the half-duplex turnaround — see
+  `qbi_hardware/feetech/bus_direction.py`. Two consequences: the bus
+  **echoes our own transmissions** back, and `/dev/ttyAMA0` must not carry a
+  Linux serial console (already off on this robot: getty disabled,
+  `console=serial0,115200` removed from `/boot/firmware/cmdline.txt`).
   The old USB adapter still works — `--port /dev/ttyUSB0` auto-detects and
   skips direction control entirely.
-- **Compute**: Raspberry Pi 5 (4 cores, 4GB), Ubuntu 24.04.
+  V1 board (history): SN74AHCT126 with OE on GPIO4 and a 1k/2k RX divider,
+  whose marginal receive levels kept the robot on the USB adapter.
+- **Compute**: Raspberry Pi 5 (4 cores, 8GB), Ubuntu 24.04.
   Note it's Ubuntu, not Raspberry Pi OS: `python3-picamera2` has no apt
   candidate here, which is why vision uses GStreamer/libcamerasrc instead.
-- **Vision**: Arducam Camera Module 3 Wide (IMX708) on the **CAM1** connector.
-  Requires `dtoverlay=imx708,cam1` in `/boot/firmware/config.txt` (already
-  applied). Frames are rotated **270** by default to match how the module is
+- **Vision**: Arducam Camera Module 3 Wide (IMX708) on the **CAM0** connector.
+  Requires `dtoverlay=imx708,cam0` and `camera_auto_detect=0` in
+  `/boot/firmware/config.txt` (already applied). Needs Raspberry Pi's libcamera
+  (`v0.8.0+rpt20261104`, source in `~/third_party/libcamera`, installed in
+  `~/.local/libcamera`): **run `source ~/.local/libcamera/env.sh` before anything
+  that opens the camera**, or Ubuntu's 0.2.0 loads and finds no camera.
+  Frames are rotated **270** by default to match how the module is
   mounted — it was 180 until the camera was remounted.
-- **IMU**: BNO085 9-axis on the Pi's SDA/SCL header pins, I2C bus 1,
-  address 0x4b (falls back to 0x4a). Installed and working. **Needs
-  `qbi_hardware.imu.qbi_imu_view --level` run once with the robot standing
-  flat** -- the board is not square to the chassis (bench measurement: 79
-  degrees off), so the reported attitude is nonsense until the mounting
-  offsets are recorded. Nothing acts on that reading now (see
-  `qbi_monitor`), so this costs telemetry accuracy, not safety.
+- **IMU**: BNO085 9-axis on I2C bus 1 (Pi SDA/SCL), address 0x4b (falls
+  back to 0x4a). On the PHAT it solders to the U7 header (VCC on pad 1, the
+  end toward J4). **Fitted 2026-12-05**: `i2cdetect -y 1` shows 0x40
+  (INA226) and 0x4b; first stream 0 errors in 161 reads, accel 9.11 m/s²
+  along the sensor's +z, raw roll/pitch -4.2/+2.9 deg, so it now sits near
+  square to the board (the 79 deg was the old bench mounting). Library:
+  `adafruit-circuitpython-bno08x` (pip `--user --break-system-packages`;
+  pulls no numpy/OpenCV). The driver does NOT use Blinka's `board`/`busio`
+  -- on a Pi 5 under Ubuntu `import board` demands libgpiod v2 bindings --
+  but its own `imu/linux_i2c.py` over `/dev/i2c-N` (`BNO085(bus=1)`).
+  **Mounted backward**: the Pi's USB ports face the robot's BACK, and the
+  sensor's +x/+y point back/right (z up), so `params.IMU_MOUNT_YAW_DEG =
+  180` (2026-12-06). `bno085.py` rotates the quaternion, accel and gyro by
+  it, so every sample is in the robot's REP-103 frame: nose down = pitch
+  +, left side up = roll +. **`--level` was run** (2026-12-05) and
+  `imu_mounting.json` converted to the 180 mount (offsets negated; the file
+  records `mount_yaw_deg`, and a file from another mount is ignored with a
+  warning). It reads roll ~0, pitch +0.4 standing. Re-run `--level` after
+  changing the mount yaw. Nothing acts on attitude now (see `qbi_monitor`).
 - **Audio out**: USB speaker, ALSA **card 2** (`UACDemoV1.0`). Cards 0/1 are
   HDMI and there is no `~/.asoundrc`, so anything played without an explicit
   device goes to HDMI -- always resolve the card by name via
   `qbi_monitor.voice`.
-- **Custom PCB**: user will provide a KiCad project later, for power
-  delivery and fusing. The IMU is already wired to the header in the
-  meantime.
+- **Lidar**: SLAMTEC RPLidar C1 (model 0x41, firmware 1.02) at 460800 baud
+  on the PHAT's **J9** header (1 = 5 V, 2 = lidar TX, 3 = lidar RX, 4 = GND),
+  wired to **`/dev/ttyAMA4`** (`dtoverlay=uart4-pi5`, GPIO12/13, 470R in
+  series, R28/R29) = **`params.LIDAR_PORT`, the default** of `RPLidarC1()`.
+  5000 samples/s, ~10 turns/s, health good, 0 bad capsules (F3.1,
+  2026-12-05). It stays there for good: the USB adapter (CP2102N) was only a
+  preliminary test, and `find_port()` / `LIDAR_PORT_GLOB` were removed
+  (2026-12-06). Its yaw on the robot (`LIDAR_YAW_OFFSET_DEG`) is not measured.
+- **Eyes**: 2x 0.96" SSD1306 128x64 OLEDs (Hosyond, white), mounted
+  **portrait**. Both ship at **0x3C**. *Before the PHAT* they shared I2C
+  bus 1 with the IMU, so the second needed its address resistor moved to
+  0x3D; only one was fitted (0x3C, the left eye). Bus 1 runs at **400 kHz**
+  (`dtparam=i2c_arm_baudrate=400000` in config.txt, since 2026-11-16 — the
+  default 100 kHz made blinks choppy; the BNO085 is rated for 400 kHz).
+  `/dev/i2c-*` is `root:i2c` on this image; the user was added to `i2c`
+  on 2026-12-05 (`dialout` does NOT grant I²C here).
+  **On the PHAT each eye has its own bus, both at 0x3C** (no address
+  resistor move needed): left eye **J10 → `i2c-0`** (GPIO0/1, J1 pins
+  27/28, `dtoverlay=i2c0-pi5,baudrate=400000`), right eye **J11 → `i2c-3`**
+  (GPIO6/7, J1 pins 31/26, `dtoverlay=i2c3-pi5,baudrate=400000`). Header
+  order GND, VCC (3.3 V), SCL, SDA. `qbi_eyes` does not know this yet — see
+  Known issues.
+- **Custom PCB: QBi_PHAT V0** (board rev 11.17, 2026-12-03), a HAT on the
+  Pi's 40-pin header. Docs: `QBi_PHAT_bringup_guide.pdf` (step-by-step checks,
+  probe points TP1–TP5) and `QBi_PHAT_design_guide.pdf` (every part and its
+  arithmetic).
+  - **Power path**: 2S LiPo → XT30 **J2** (keyed, **no reverse-polarity
+    protection**) → 10 A MINI fuse F1/F2 → VBAT → **Q2** (AO4407A high-side
+    switch) → **VSYS** (servo rail, J4–J8 pin 2). D1 is a bidirectional TVS.
+  - **On/off**: **U1 LTC2955** pushbutton controller drives Q2. Button on
+    **J3** (1 GND, 2 LED−, 3 LED+ = 5 V, 4 PB_N). Short press: on (and an
+    interrupt to the Pi, GPIO22). **Hold 5.3 s: hardware force-off** (C2 =
+    1 µF). **Low-battery cut-off at VSYS ≈ 5.6 V** (KILL divider R5/R6,
+    VSYS ÷ 7 against 0.80 V). **Pi power-off**: GPIO27 high (gpio-poweroff
+    overlay) → Q3 pulls KILL low.
+  - **5 V**: **U4 AP64500** buck, 575 kHz (R13), from VSYS → **+5V_HAT**
+    5.09–5.20 V → Pi through J1 pins 2/4. **Never plug the Pi's USB-C supply
+    in while the HAT is fitted** (the supplies fight; it back-feeds the
+    servo rail through U4).
+  - **Battery monitor**: **U3 INA226** at **0x40** on I2C bus 1, 2 mΩ shunt
+    **R7** in the battery path, VBUS = VSYS. Alert → GPIO24.
+  - **J1 signals**: GPIO14/15 servo TX/RX, **GPIO17 BUS_DIR**, GPIO22 button
+    (`~INT`), **GPIO23 button LED** (via Q7, `gpio=23=op,dh` lights it at
+    boot), GPIO24 INA226 alert, **GPIO27 PWR_OFF**, GPIO12/13 lidar UART,
+    GPIO0/1 + GPIO6/7 eye I²C, GPIO2/3 main I²C (INA226, IMU).
+  **No cutout above the Pi's fan** — decided 2026-11-14 from
+  `qbi_dev_tests/test_thermal.py` (12 min of stress-ng on all 4 cores):
+  open cutout +16.6 C over idle, covered +20.2 C (68.0 C steady, 70.5 C
+  peak), same fan step either way, no throttling. ~3.5 C for the cutout,
+  against ~15 C of headroom to the 85 C throttle. Re-run it if the PCB's
+  regulators end up warming the same air.
+
+## QBi_PHAT bring-up record (board #1, 2026-12-05)
+**Bring-up of the board is finished (A–F, 2026-12-05).** R7 is staying as
+it is (decided 2026-12-05): the INA226 current reads ~56% high, so correct
+it in software when `battery.py` starts using it (see Known issues).
+Following `QBi_PHAT_bringup_guide.pdf`. **Stages A–D passed** (visual,
+unpowered meter checks, first power on the bench supply, hardware off paths).
+Stage E (with the Pi), on the bench supply at 7.4 V:
+- **E0 (OS setup)**, done for Ubuntu rather than Raspberry Pi OS:
+  - config.txt `[all]` block appended: `uart0-pi5`, `uart4-pi5`,
+    `gpio-poweroff,gpiopin=27`, `gpio=23=op,dh`, `usb_max_current_enable=1`,
+    `i2c0-pi5,baudrate=400000`, `i2c3-pi5,baudrate=400000`. Comments sit on
+    their own lines (config.txt doesn't reliably support same-line ones).
+  - **`dtparam=spi=on` commented out**: SPI0's CE1 is GPIO7, the right
+    eye's SCL. Ubuntu ships with it on; Raspberry Pi OS doesn't.
+  - Serial console removed from ttyAMA0 (cmdline + getty). Backups:
+    `/boot/firmware/{config,cmdline}.txt.pre-phat`.
+  - EEPROM `PSU_MAX_CURRENT=5000`. Installed `i2c-tools`, `gpiod`,
+    `python3-lgpio`; user added to `i2c`.
+  - Result: `/dev/ttyAMA0` (servos), `/dev/ttyAMA4` (lidar), `i2c-0`, `i2c-1`,
+    `i2c-3` all present; `/dev/ttyAMA10` is the Pi 5's debug connector.
+- **E1** pass: `EXT5V_V` 5.113 V, `get_throttled` 0x0, J1 pin 2 = 5.10 V.
+- **E2**: 0x40 present, maker ID 0x4954, battery voltage matches the meter.
+  **E2.4 FAIL** (current 56% high, R7, see Known issues). **E2.2** pass
+  once fitted (2026-12-05): 0x4b present.
+- **E3** pass: button line GPIO22 1 → 0 when pressed, alert GPIO24 = 1,
+  GPIO27 / J1 pin 13 = 0 V, LED driver Q7 checked with a 2.2k resistor in
+  place of the LED (J3 pin 2: 5.1 V off, 0 V on). The LED itself is unchecked
+  until the button harness arrives.
+- **E4** pass: TP5 5.1 V released / 0.02 V TX low / 5.1 V TX high, GPIO15
+  reads each one back.
+- **E5** pass: `sudo poweroff` switches the whole board off (VSYS 0 V). So
+  `gpio-poweroff` works on this Ubuntu kernel (the guide lists it as an
+  open item).
+- **F1** pass (2026-12-05): one servo answers over the PHAT once the
+  release margin was fixed, see Known issues.
+- **F2 scan** pass (2026-12-05): all 12 robot servos on four daisy
+  chains answer; 600/600 position reads at 250k. Raise the supply limit
+  to 5 A before moving all 12 joints.
+- **F3.1** pass: lidar on J9 / `/dev/ttyAMA4`. It stays there for good
+  (USB was only a preliminary test).
+- F3.2 (eyes) done by the user; G (battery) not recorded here.
+
+Tooling notes for this image: **`pinctrl` doesn't exist on Ubuntu**. Use
+libgpiod **v1.6** on `gpiochip4`: `gpioget gpiochip4 22`,
+`gpioset --mode=wait gpiochip4 17=1 14=0` (without `--mode=wait` the pin
+is released the moment the command exits). The header chip belongs to
+`dialout`. Driving GPIO14/15/17 as GPIOs takes them off the UART until reboot.
 
 ## Repo layout
 ```
 QBi_Core/
 ├── qbi_robot_parameters.py   THE source of truth, at the ROOT (not in a package)
-├── qbi_hardware/       servo bus, IK, gait engine, IMU
+├── qbi_hardware/       servo bus, IK, gait engine, IMU, lidar
 │   ├── feetech/        raw STS3215 serial protocol (lowercase!)
 │   └── imu/            BNO085 driver + qbi_imu_view.py
 ├── qbi_vision/         camera, detection, tracking
 ├── qbi_behavior/       teleop controller, looking-for-person, following-person
 ├── qbi_monitor/        battery, servo health, voice alerts
+├── qbi_eyes/           animated OLED eyes; one process owns both panels
+├── qbi_runstop_daemon/ PHAT button: runstop, clean shutdown, LED (boot service)
 ├── qbi_factory_setup/  one-off servo ID assignment / homing / camera calibration
 ├── qbi_dev_tests/      ALL tests and bench probes — nothing else holds tests
 ├── sounds/             dog-bark.mp3 (used) + spares
@@ -122,8 +244,13 @@ QBi_Core/
 - `servo_driver.py` — `ServoDriver`, the ROS-free replacement for the old
   `hardware_node`. Owns the bus and the degrees↔steps conversion (safe-range
   clamp → motor direction → calibration offset → steps). Context manager;
-  `__exit__` torque-disables. Round-robin `poll_one()` refreshes one servo
-  per tick to stay within the 50Hz budget.
+  `__exit__` torque-disables. **`poll_group()`** sync-reads one chain
+  (`params.SERVO_CHAINS`, 3 servos) per telemetry poll, round-robin; it
+  returns the FRESH `(index, state)` pairs (None = no reply this time) and
+  never raises. `poll_one()` is the older one-servo version, kept for bench
+  scripts. `read_all_states()` is one sync-read of all 12 (~12.6 ms at 250k)
+  plus an individual retry for any servo it missed (`retry_missing=False`
+  shows the raw result).
   **`params.SERVO_SPEED = 0` means UNLIMITED**, not stopped (it was
   `servo_driver.DEFAULT_SPEED` before moving into params). It was 1000, which
   clamped every joint below what a 1.5Hz trot needs — the robot jittered in
@@ -132,13 +259,37 @@ QBi_Core/
 - `feetech/` — raw STS3215 serial protocol, **lowercase** (it was `Feetech/`).
   Don't bypass it. `bus_direction.py` owns who is currently driving the
   half-duplex wire: `NullDirection` (USB adapter, hardware auto-direction) vs
-  `GpioDirection` (PCB, GPIO4 drives the buffer's OE). `port_handler.py`
-  sequences the turnaround — take bus → write → `tcdrain` → optional
-  `tx_tail_us` guard → release → **swallow the echo**. The protocol layer
+  `GpioDirection` (PHAT, BUS_DIR = GPIO17 drives U8's output-enable;
+  pin/chip default to `params.BUS_DIRECTION_GPIO/CHIP`, and `PortHandler`
+  passes them through — it used to fall back to GPIO4 silently). `port_handler.py`
+  sequences the turnaround — take bus → write → busy-wait the wire time
+  + `TIMED_RELEASE_MARGIN_US` (10 µs; tight both ways, see Known issues;
+  `tcdrain` is ~3 ms late on the Pi 5) → optional `tx_tail_us` → release → **swallow the echo**. The protocol layer
   above is transport-agnostic and identical for both; only PortHandler knows
   which cable is in. `cli.py` is `python3 -m qbi_hardware.feetech.cli`.
-- `imu/` — `bno085.py` (driver) + `qbi_imu_view.py` (the readout script).
+  **Sync-read** (`ProtocolPacketHandler.sync_read`, instruction 0x82, added
+  2026-12-05): one broadcast request, the listed servos reply in turn.
+  Replies are matched by id + length + checksum, never by position, so a
+  missing or corrupt one costs only itself; measured on the real bus, the
+  servos after a MISSING one still reply (~300 us later). It waits on its
+  own deadline (`PortHandler.read_bytes_within`, wire time + 0.5 ms/servo
+  + 1 ms), because the port's 5 ms timeout truncates a 12-servo reply
+  train. `FeetechQBi.read_states(ids)` decodes them; every `ServoState` now
+  carries `reply_error`, the reply header's error byte (same bits as
+  Status), and `.faults` decodes both.
+- `imu/` — `bno085.py` (driver) + `qbi_imu_view.py` (the readout script)
+  + `qbi_imu_triad.py` (live 3D view in a browser, `http://<pi>:8082`: body
+  box and X/Y/Z triad from roll/pitch/yaw, accel arrow that must point up
+  at rest, `raw` toggle without the `--level` offsets; stdlib, SSE).
   `imu_mounting.json` is written here by `--level` and is gitignored.
+
+- `lidar/` — `protocol.py` (pure DenseBoost capsule decoder, numpy, written
+  from SLAMTEC's SDK), `rplidar_c1.py` (`RPLidarC1`: background reader,
+  `.available`, `latest()` gives the newest full turn in the REP-103 frame),
+  `occupancy_map.py` (log-odds grid, no odometry: it maps from where the robot
+  stands). Checked against the official SDK's `ultra_simple`: 1 mm median
+  difference over 347 of 360 degrees. The port closes on a helper thread: over
+  the old USB adapter, closing after a scan stalled 5 s in the CP210x driver.
 
 ### `qbi_hardware` — gait
 - `gait_engine.py` — `GaitEngine.update(dt)` returns 4 `(x, y, z)` foot
@@ -212,8 +363,9 @@ QBi_Core/
   first: the IMX708's auto-exposure starts fully closed, so frame #1 is
   black. Auto-loads a saved calibration, rescaling K if the capture
   resolution differs from the calibrated one.
-- `detector.py` — YOLOv8 filtered to COCO class 0. Thread-capped (default 2)
-  so the gait loop keeps cores.
+- `detector.py` — YOLOv8 filtered to COCO class 0. **Its `threads=` cap does
+  not work on torch 2.15**: `torch.set_num_threads(1..4)` all use ~3 cores. What
+  limits it is `OMP_NUM_THREADS` plus CPU affinity, both set BEFORE torch loads.
 - `tracker.py` — deliberately *not* general multi-object tracking. Locks one
   person, prefers the nearest detection to last frame's position (so a
   passer-by can't steal the lock by being bigger), coasts through brief
@@ -252,9 +404,21 @@ read, but purely as telemetry for the status line.
   several consecutive reads because voltage sags under load.
 - `servo_health.py` — temperature (from each servo's own
   `Max_Temperature_Limit`), fault flags, and bus dropouts. The last one
-  matters: `poll_one()` swallows read errors, so a loose connector otherwise
+  matters: the polls swallow read errors, so a loose connector otherwise
   just makes one leg quietly stop moving. This is now the *only* thing that
-  can trip a non-battery fault.
+  can trip a non-battery fault. Reports name servos as `joint (id N)` with
+  last-reply time and misses in a row, name the hottest servo, and report a
+  chain whose servos are ALL silent as one cable/header fault
+  (`chains=`, fed `params.SERVO_CHAINS` by `SafetyMonitor` when the driver
+  has the full robot).
+- `servo_log.py` — `ServoLog`, one CSV row per servo sample, failed reads
+  included (`ok=0`, telemetry empty). Columns include commanded vs measured
+  degrees and their difference, load, voltage, temperature, current,
+  Status, reply_error and decoded faults. Flushed at most once a second.
+- `qbi_servo_status.py` — **read-only** live table of all 12 servos (one
+  sync-read per refresh, `--once`, `--log PATH`, `--rate HZ`). Never writes
+  a register, not even torque-off on exit. Owns the bus, so not alongside
+  the controller -- during a walk use the controller's `--servo-log`.
 - `voice.py` — finds the USB speaker **by name** in `/proc/asound/cards`.
   ALSA's default here is HDMI, which is where the bark was silently going.
   Playback is fire-and-forget; `say_and_wait()` only for terminal messages.
@@ -274,6 +438,12 @@ read, but purely as telemetry for the status line.
   pinned by tests, because getting one backwards reads as a mechanical
   fault, not a mapping one. The legs do **not** march in place here — a
   standing robot with the sticks centred is still.
+  **`--servo-log PATH`** (with `--hardware`) writes every telemetry sample
+  to CSV through `qbi_monitor.servo_log`, each next to the angle its joint
+  was last commanded -- the record to read after a servo drops or overheats
+  mid-walk. Telemetry is `poll_group()` every `SERVO_POLL_EVERY_N_TICKS`
+  (4): each servo ~3 Hz, a poll tick measured at 7.9 ms median / 8.3 ms
+  worst of the 20 ms on the real bus (3000/3000 samples ok).
   `main(argv, input_handler, defaults)` — `defaults` feeds
   `parser.set_defaults()`, so a wrapper script can change what a flag
   defaults to and the command line can still override it.
@@ -299,15 +469,126 @@ read, but purely as telemetry for the status line.
 - `qbi_following_person.py` — proportional turn-and-approach on bearing and
   closeness, with a lost-target grace period. Optional bark.
 
+### `qbi_eyes` — animated OLED eyes
+One process (`qbi_eyes.py`, eventually started at boot) owns both panels;
+everything else sends it one-line commands. **Stdlib only** — no PIL, no
+numpy, nothing to pip install — and cheap: measured **0.15% of one core**
+idling (blinks + glances) and **0.5%** with a mood change + blink every
+1.3 s, 14 MB RSS, at `nice 10`.
+
+- `renderer.py` — one eye is **128 rows of 64-bit ints**, every shape a run
+  of set bits. The outline is a superellipse (`EYE_ROUNDNESS`: 2 = oval,
+  3 = potato, 4 = rounded rectangle). The top lid is a tilted **arch**
+  (`LID_BEND`), not a line. **No hard corners**: the white is drawn
+  `SMOOTH_PX` smaller and grown back by bit-shift dilation (a morphological
+  opening), which rounds every place a lid meets the outline. That costs
+  ~0.5 ms a frame, so the white is `lru_cache`d — a glance, where only the
+  pupil moves, is ~0.06 ms. A shut eye skips the smoothing so it stays a
+  line. Portrait canvas 64x128, drawn as seen from the FRONT.
+  **Canvas +x = your right = the robot's LEFT** (the REP-103 +y), so
+  `gaze_x +1` / `look 1 0` sends both pupils to the robot's left. Lid slant
+  is measured *outward*, so one mood mirrors between the eyes — but **gaze
+  is not mirrored**: mirroring the image would make the pupils cross.
+  Both are pinned by tests.
+- `ssd1306.py` — the driver, straight to `/dev/i2c-N` (`os` + `fcntl`).
+  Portrait row y *is* chip column y, so packing is a join and 8 slices.
+  Orientation is done by the chip (segment remap / COM scan):
+  `EYES_PANELS[eye]["pins"]` is the side the header is on, seen from the
+  front — `"left"` is **confirmed upright** on the real panel. It sends only
+  the changed windows, in 128-byte writes so the IMU can get a word in,
+  exposes `.available`, and re-inits itself after a write error.
+- `eye_shape.py` (the 8 numbers per eye), `moods.py`, `gestures.py` —
+  **adding a mood or a gesture is one dict entry**; its `--<mood>` flag,
+  `--play <gesture>` and socket command appear on their own. Gestures are
+  `(seconds, overrides)` keyframes on top of the mood, ending on `{}`.
+- `animator.py` — every change is an eased, time-based tween from the
+  current pose, so a slow bus drops frames, never speed. **Resting eyes
+  render nothing**: `step()` returns how long to sleep, and waiting on the
+  socket is the sleep.
+- `idle_life.py` — blink every 2–6 s (15% doubles), glance every 1.5–5 s,
+  an idle gesture every 20–60 s. An external `look` pauses the wandering
+  for 3 s; blinking never pauses.
+- `command_link.py` — Linux **abstract** UNIX datagram socket
+  (`params.EYES_SOCKET`, no file). `EyesClient.send()` is non-blocking and
+  returns False when no eyes are running, so it is safe from the 50Hz loop.
+  Commands: a mood, a gesture, `look X Y`, `center`.
+- `qbi_eyes.py` — with no flags it runs the eyes. Run it again while they
+  are up and it **forwards** `--<mood>` / `--play` / `--look` to the running
+  process and exits. `--ascii` draws in the terminal (no panel), plus
+  `--demo`, `--still`, `--test-pattern` (arrow UP + bar on the robot's left;
+  run it for every new panel). SIGTERM closes the eyes and turns the panels
+  off — an SSD1306 otherwise holds its last frame forever.
+- **Frame rate: a full 30 fps on the real panel at 400 kHz I2C** (measured
+  2026-11-16), for glances, blinks and mood changes alike, even with two
+  panels' worth of traffic. The slowest frame is a blink: 17 ms on one
+  panel, 34 ms on two — right at the 33 ms frame budget, so two panels is
+  the limit before blinks start dropping frames. At the default 100 kHz a
+  blink frame took ~70 ms per panel (~13 fps on two panels); don't drop the
+  `i2c_arm_baudrate` line. Resting eyes send nothing — the panel holds the
+  image by itself.
+- **Burn-in**: SSD1306s burn in on static white, hence the moderate
+  `EYES_CONTRAST`. A sleep mode is the natural next mitigation.
+- **Not done yet.** *Boot service*: `python3 -m qbi_eyes.qbi_eyes` from the
+  repo root, `Restart=always`, running as the user (who is now in
+  `dialout`, so `/dev/i2c-1` opens without a login session — before
+  that it only worked through a local session's ACL, and failed over
+  SSH with "Permission denied"). *Behavior hooks*: nothing sends
+  commands yet (natural ones: follow → `look <bearing>`, bark → `angry`,
+  search → `look_around`, lost target → `confused`).
+
+### `qbi_runstop_daemon` — the PHAT button (runstop, shutdown, LED)
+Behaviors still own the bus in-process (a stretch-style body server was
+considered and rejected as too much machinery for one script). A small root
+daemon, `qbi_runstop.py` (systemd `qbi-runstop`, SCHED_FIFO), owns GPIO22
+(~INT) and GPIO23 (LED) and publishes the state in `/run/qbi/runstop` (mmap).
+- **Press** = runstop at once (on press-down). **Short re-press** (< 1 s) =
+  resume. **Hold 2 s** = `systemctl poweroff` + 5 Hz blink ("let go"); the
+  LTC2955 still cuts power at ~5.3 s. 1–2 s releases do nothing.
+- **Torque needs a live daemon** (the lease): `RunstopGuard` sits in front of
+  every packet (`ProtocolPacketHandler.gate`, installed by
+  `FeetechQBi.open()`) and allows position/EEPROM writes only while the
+  daemon's heartbeat is < 0.5 s old and it says RUN. No daemon, a dead one
+  or a hung one = runstop. Reads and torque-off always pass
+  (`runstop_gate.py`). It must block position writes, not just send
+  torque-off: **a goal-position write re-enables torque on the STS3215**, and
+  nothing in this repo enables torque any other way.
+- A watcher thread in the guard broadcasts torque-off (3x, then reads
+  Torque_Enable back) and acks in `/run/qbi/bus_owner`, even when the script
+  is idle at `input()`. No ack within 100 ms → the daemon SIGKILLs the owner
+  and broadcasts itself (`bus_backstop.py`). The LED blinks 1 Hz **only once
+  the stop is confirmed**; solid while stopped = it did not happen.
+- The gate never reopens by itself: the app calls
+  `ServoDriver.resume_after_runstop()`. `RobotController` does, then
+  `ramp_from_measured()`, **keeping** stand/sit (restores the task). Bench
+  scripts stay limp until restarted.
+- The serial port opens **exclusive** (flock): one bus owner at a time.
+- Bypass for factory/bench work: `QBI_NO_RUNSTOP=1` (or `--no-runstop` on
+  the controller, `runstop=False` on `ServoDriver`/`FeetechQBi`).
+- Constants live in `qbi_runstop_daemon/runstop_params.py`, **not** in
+  `qbi_robot_parameters.py` (decided 2026-12-06: not expected to change).
+- CLI: `--status`, `--trigger`, `--clear`, `--install`/`--uninstall` (root),
+  `--no-button`.
+- **Not done yet (2026-12-06)**: not installed as a service, not run on the
+  real button or servos. The LED wants `dtoverlay=gpio-led,gpio=23,
+  label=qbi_button,trigger=default-on` in place of `gpio=23=op,dh` in
+  config.txt (the kernel then keeps the 5 Hz blink going through shutdown);
+  without it the daemon toggles GPIO23 from a thread.
+
 ### `qbi_dev_tests` — every test and bench probe
 Hardware-free (run these before landing anything): `test_monitor.py`,
 `test_gait_engine.py`, `test_controller.py`, `test_behaviors.py`,
-`test_bus_direction.py`, `test_ik_math.py`, `test_keyboard_teleop.py`.
+`test_bus_direction.py`, `test_ik_math.py`, `test_keyboard_teleop.py`,
+`test_eyes.py`, `test_lidar.py`, `test_sync_read.py`, `test_imu_mounting.py`,
+`test_runstop.py`.
 
 Need a robot: `test_uart_bus.py` (bus bring-up and tuning; `--gpio-only`
-works with no servos), `test_reply_on_wire.py`, `test_servos_hear_us.py`,
-`sweep_servo.py`, `hold_gpio4.py`, `test_joystick.py`,
-`test_controller_stability_probe.py`.
+and `--echo-only` work with no servos; also flags `,ctsrts` on the uart0
+overlay), `test_reply_on_wire.py`, `test_servos_hear_us.py`,
+`sweep_servo.py`, `hold_bus_dir.py`, `test_joystick.py`,
+`test_controller_stability_probe.py`, `test_thermal.py` (Pi 5 thermal soak: CSV + PNG
+per run, `--compare` overlays runs; needs apt `python3-matplotlib stress-ng`),
+`test_perception_load.py` (CPU benchmark of camera + YOLO + lidar, `--serve` for
+the live camera + map page; helpers in `perception_load/`).
 
 The critical hardware-free test is `test_gait_engine.test_all_gaits_stay_in_safe_range`,
 which sweeps every gait × stride × turn × height through the IK and asserts
@@ -328,6 +609,10 @@ nothing exceeds the safe ranges. **Run it after any gait change.**
 - **`--hardware` also brings up the IMU and the safety monitor.** The IMU is
   telemetry only now (nothing in the monitor reads it), so `--no-imu` costs
   visibility, not protection. `--no-safety` opts out of the monitor.
+- **Servo torque needs the runstop daemon** (`sudo systemctl start
+  qbi-runstop`), or `QBI_NO_RUNSTOP=1` for bench/factory scripts. Without
+  either, opening the bus works and reads work, but every write that could
+  move or energise a servo is dropped.
 - Drivers that talk to absent hardware **do not raise on construction** —
   they expose `.available` instead, so the rest of the stack stays runnable
   on a half-built robot.
@@ -355,34 +640,67 @@ python3 -c "import cv2, numpy; print(cv2.__version__, numpy.__version__)"
 # want 4.6.0 1.26.4, and GStreamer YES in cv2.getBuildInformation()
 ```
 
-## Measured performance (Pi 5, YOLOv8n @ 320px, 2 threads)
+## Measured performance (Pi 5, YOLOv8n @ 320px)
+**Whole robot, servos dry (2026-12-05, `perception_runs/run_4/NOTES.md`,
+`--plan robot`)**: camera + YOLO + lidar (AMA4) + map + stream + IMU + the 50 Hz
+loop driving the real ServoDriver/SafetyMonitor on a simulated 250k wire
+(`perception_load/dry_bus.py`): **296%** as shipped (YOLO 4.4 Hz), **138%** tuned
+(YOLO 6.6 Hz); 0 missed gait ticks in 6000, work p99 10.6 / 8.1 ms, 62 C max,
+no throttling. YOLO is what gives: the bus's GIL-holding busy-wait costs it
+~20%, so vision in its own process is the fix if 8 Hz matters.
+
+**Latest (2026-11-22, live camera, `qbi_dev_tests/perception_runs/run_3/REPORT.md`)**:
+camera, YOLO, lidar, 5 Hz map, web stream and the 50 Hz gait together take
+**285% of one core (71% of the Pi)** as shipped (1280x720 at 30 fps), where YOLO
+slips to 6.7-7.5 Hz instead of its 8 Hz target. With a 640x360 15 fps capture and
+YOLO on one pinned core they take **110% (27%)** and hold 8.0 Hz. 0 missed gait
+deadlines either way. Nobody was in view, so these are CPU numbers only. The tuned
+settings are NOT applied to `VisionSource` yet -- **parked on purpose**
+(2026-12-06: no camera tuning needed yet). When it is: 640x360, 15 fps,
+`OMP_NUM_THREADS=1` + YOLO pinned to one core, all set before torch loads
+(`perception_load/scenarios.py` `TUNED`). `run_2` is the same benchmark on a
+replayed clip (224% and 100%), without libcamera's own CPU.
+
+Earlier measurement, before that:
 With detection and the gait loop running **concurrently**: camera 29.7 fps,
 inference ~110ms/frame (~9 fps ceiling), control loop 50.00Hz with **0 missed
-deadlines over 400 ticks**. The 2-thread cap is what buys that — re-measure
-the control loop before raising it.
+deadlines over 400 ticks**.
 
 ## Known issues / gaps
-- **Servo bus reads are blocked by a hardware level problem (as of
-  2026-08-14).** Diagnosed end to end: the loopback echo is perfect and a
-  broadcast torque pulse stiffens all 12 legs (`qbi_dev_tests/
-  test_servos_hear_us.py`), so the servos hear us and are surely replying --
-  but their replies reach the Pi under the RP1's input thresholds. Replies
-  are CONFIRMED present on the wire (flood A/B on the meter: 2.57V pinging a
-  real id vs 3.09V pinging a ghost, repeatable) -- the fault is 100% on the
-  receive side. Also fixed along the way: tcdrain returns ~3ms late on the
-  PL011, so the bus release is now timed from the packet's wire time
-  (port_handler.py), and Return_Delay_Time=250 / Response_Status_Level=1
-  were written blind to all servos (EEPROM unlock/relock). The servos' internal pull-ups only reach ~3V (stiff, ~0.5k
-  combined at 12 servos), and the PCB's 1k/2k RX divider both loads the line
-  and divides that marginal high by 2/3. A 2k pull-up to 5V is already
-  tacked on (line ~2.9V). Pending rework: R1/R2 -> 4.7k/8.2k and the 2.2k
-  paralleled onto the 2k pull-up (~1k total -> ~2.2V at the Pi). Until the rework, the robot
-  runs on the **USB adapter** (SERIAL_PORT is /dev/ttyUSB0 again; verified
-  12/12 servos, 100% reliability, 4ms/tick = 20% of the 50Hz budget). The
-  blind EEPROM writes from the deaf period all landed (Return_Delay=250,
-  Response_Status_Level=1 confirmed by readback). Longer term (PCB v2): run the bus at 3.3V (LVC126 @ 3V3, no
-  divider, pull-up to 3.3V) and move OE to GPIO17/RTS for kernel-timed
-  direction.
+- **Servo bus over the PHAT works** (2026-12-05): all 12 servos at 250k,
+  3000/3000 telemetry samples. The two faults found in bring-up, for the
+  record: (1) `PortHandler.TIMED_RELEASE_MARGIN_US` was 80 us, and the
+  servo starts replying only ~40-80 us after our last stop bit
+  (Return_Delay_Time is effectively ignored -- 0 and 250 behave the same),
+  so U8 drowned every reply's first 0xFF. Now **10 us**, mid-window of a
+  measured -20..+40 us at 250k. At 1M the window is only -15..0 us, which
+  is why the bus stays at 250k (hardware RS-485 mode via `,ctsrts` would be
+  the route to 1M). (2) The robot's servos were at 1M while params said
+  250k; all moved to 250k. `test_rx_bytes.py` labels a reply missing its
+  header "GARBAGE" -- read the bytes before believing that.
+  `params.SERVO_CHAINS` is **confirmed** (2026-12-06): one daisy chain per
+  leg, 11-12-13 FL, 21-22-23 FR, 31-32-33 RL, 41-42-43 RR.
+  `BUS_TX_TAIL_US` and `BUS_READ_TIMEOUT_S` were tuned on V1 / USB.
+- **INA226 current reads ~56% high** (0.778 A vs the bench supply's 0.500 A,
+  guide E2.4; the voltage is right). Suspected a poorly soldered R7 shunt
+  (2 mΩ), but **R7 is not being reflowed** (decided 2026-12-05). Scale the
+  current by ~0.643 (0.500 / 0.778) in software when it is used, and
+  re-measure that factor at a higher current first -- one bench point is
+  not a calibration.
+- **`qbi_eyes` still assumes both panels on I2C bus 1** (`EYES_I2C_BUS = 1`,
+  0x3C and 0x3D). On the PHAT, left = `i2c-0`, right = `i2c-3`, both 0x3C.
+  Needs a per-panel bus before the eyes run on the PHAT.
+- **The camera only works with `~/.local/libcamera/env.sh` sourced.** Ubuntu's
+  `libcamera0.2` has no PiSP pipeline, so it cannot drive a Pi 5 camera. Nothing
+  sources the file automatically yet, so a boot service must. Person detection on
+  live images and the 270 rotation are not confirmed (nobody was in view on
+  2026-11-22). `camera.py`'s `_diagnose()` message still says CAM1.
+- **The follow behavior's camera orientation is inconsistent.** The camera is
+  mounted for `rotate=270`, but `VisionSource` defaults to 180 and `camera.py` to
+  90. And with 90/270, `CameraGeometry.from_camera()` keeps the UNrotated width,
+  so a person dead centre reads **-25 degrees**.
+- **`unattended-upgrades` can eat a core for ~15 minutes at any time** (it used
+  10m40s of CPU during a benchmark on 2026-11-22). Not disabled.
 - **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°
   horizontal from the 102° diagonal spec). Run `qbi_factory_setup.qbi_calibrate_camera` before
   trusting anything metric.
@@ -438,13 +756,15 @@ the control loop before raising it.
   measured hardstop; measuring how far it may really go negative is what
   buys the bow back.
 - No obstacle avoidance. The follow behavior will walk into furniture.
-- Battery monitoring reads servo supply voltage as a proxy; there's no
-  dedicated sense line, and the reading sags under load.
+- Battery monitoring reads servo supply voltage as a proxy, which sags
+  under load. The PHAT's INA226 (0x40, bus 1) now measures pack voltage and
+  current directly; `qbi_monitor/battery.py` does not use it yet (its
+  current needs the software correction above).
 - Behaviors don't auto-switch — `--search-first` chains them manually.
 - **No fall, tip-over or stuck detection** (removed 2026-08-16). A robot
   that goes over keeps trying to walk until a servo overheats. Deliberate —
   don't add it back without being asked.
-- **All seven hardware-free suites pass** (171 tests). The previously noted
+- **All twelve hardware-free suites pass** (282 tests, 2026-12-06). The previously noted
   `test_body_only_changes_sides_with_all_four_feet_down` failure is gone.
   Note it also passes *vacuously* whenever `BODY_SHIFT_Y_MM` is 0, since
   then the body never shifts at all — so a green run of that one only means
@@ -452,8 +772,8 @@ the control loop before raising it.
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK/behavior/safety/bus change lands, run the seven
-  hardware-free suites (171 tests) — all fast, none need a robot, camera, or
+- Before any gait/IK/behavior/safety/bus change lands, run the twelve
+  hardware-free suites (282 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_dev_tests/test_monitor.py`,
   `python3 qbi_dev_tests/test_gait_engine.py`,
@@ -461,7 +781,12 @@ the control loop before raising it.
   `python3 qbi_dev_tests/test_behaviors.py`,
   `python3 qbi_dev_tests/test_bus_direction.py`,
   `python3 qbi_dev_tests/test_ik_math.py`,
-  `python3 qbi_dev_tests/test_keyboard_teleop.py`.
+  `python3 qbi_dev_tests/test_keyboard_teleop.py`,
+  `python3 qbi_dev_tests/test_eyes.py`,
+  `python3 qbi_dev_tests/test_lidar.py`,
+  `python3 qbi_dev_tests/test_sync_read.py`,
+  `python3 qbi_dev_tests/test_imu_mounting.py`,
+  `python3 qbi_dev_tests/test_runstop.py`.
 - `python3 qbi_dev_tests/test_uart_bus.py` brings up and tunes the servo
   bus; `--gpio-only` works with no servos attached.
 - **A new test goes in `qbi_dev_tests/`**, named `test_*.py`, run by path,

@@ -16,15 +16,22 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import qbi_robot_parameters as params
+
 DEFAULT_ADDRESS = 0x4B
+# Linux I2C bus number: the Pi's own SDA/SCL (GPIO2/3), shared with the
+# INA226 at 0x40 on QBi_PHAT V0.
+DEFAULT_BUS = 1
 FALLBACK_ADDRESS = 0x4A
 
-# Where the "this is level" reference lives. The sensor is never mounted
-# perfectly square to the chassis, so raw roll/pitch is the board's attitude,
-# not the robot's -- on the bench this reads ~79 degrees from vertical with
-# the robot sitting flat. Everything that cares about being upright (fall
-# detection above all) needs the corrected value, so the offsets are stored
-# here and applied on every sample.
+# Where the "this is level" reference lives. Two corrections, in order:
+#   1. params.IMU_MOUNT_YAW_DEG, the sensor's yaw on the robot (a whole-number
+#      rotation about z: which way its x/y point). Applied to the quaternion,
+#      accel and gyro, so every sample is in the robot's REP-103 frame.
+#   2. These offsets: the small residual tilt of the board, measured with the
+#      robot standing flat (`qbi_imu_view --level`). Recorded AFTER step 1,
+#      so they are only valid for the mount yaw they were taken with; the
+#      file records it and a mismatch is reported and ignored.
 CALIBRATION_PATH = Path(__file__).resolve().parent / "imu_mounting.json"
 
 
@@ -64,8 +71,12 @@ class BNO085:
     isn't wired up yet, which is the normal state before the PCB lands.
     """
 
-    def __init__(self, address=DEFAULT_ADDRESS, rate_hz=50.0, verbose=True):
+    def __init__(self, address=DEFAULT_ADDRESS, rate_hz=50.0, verbose=True,
+                 bus=DEFAULT_BUS, mount_yaw_deg=None):
+        self.mount_yaw_deg = float(params.IMU_MOUNT_YAW_DEG
+                                   if mount_yaw_deg is None else mount_yaw_deg)
         self.address = address
+        self.bus = bus
         self.rate_hz = rate_hz
         self.verbose = verbose
 
@@ -91,24 +102,29 @@ class BNO085:
     # -- setup -------------------------------------------------------------
 
     def _connect(self):
+        # Exception, not just ImportError: a library that imports but then
+        # refuses to load must not break the "never raises on construction"
+        # promise either.
         try:
-            import board
-            import busio
             from adafruit_bno08x import (
                 BNO_REPORT_ACCELEROMETER,
                 BNO_REPORT_GYROSCOPE,
                 BNO_REPORT_ROTATION_VECTOR,
             )
             from adafruit_bno08x.i2c import BNO08X_I2C
-        except ImportError as exc:
+        except Exception as exc:
             self._fail(f"IMU libraries missing ({exc}). "
-                       "pip install adafruit-circuitpython-bno08x")
+                       "pip install --user --break-system-packages "
+                       "adafruit-circuitpython-bno08x")
             return
 
+        # Our own /dev/i2c-N adapter rather than Blinka's board/busio, which
+        # on a Pi 5 under Ubuntu needs libgpiod v2 bindings just to import.
         try:
-            i2c = busio.I2C(board.SCL, board.SDA)
+            from .linux_i2c import LinuxI2C
+            i2c = LinuxI2C(self.bus)
         except Exception as exc:
-            self._fail(f"cannot open I2C bus: {exc}")
+            self._fail(f"cannot open I2C bus {self.bus}: {exc}")
             return
 
         for address in (self.address, FALLBACK_ADDRESS):
@@ -192,9 +208,9 @@ class BNO085:
 
     def read_once(self):
         """Take one synchronous reading. Raises if the sensor errors."""
-        accel = tuple(self._sensor.acceleration)
-        gyro = tuple(self._sensor.gyro)
-        quat = tuple(self._sensor.quaternion)
+        accel = rotate_about_z(self._sensor.acceleration, self.mount_yaw_deg)
+        gyro = rotate_about_z(self._sensor.gyro, self.mount_yaw_deg)
+        quat = body_quaternion(self._sensor.quaternion, self.mount_yaw_deg)
         roll, pitch, yaw = quaternion_to_euler(*quat)
         return IMUSample(
             accel=accel,
@@ -209,12 +225,14 @@ class BNO085:
         )
 
     def read_raw(self):
-        """Uncorrected sensor attitude, ignoring the mounting offsets.
+        """Attitude in the robot's frame (mount yaw applied) WITHOUT the
+        level offsets.
 
         Only for the calibration routine itself -- everything else wants
         read_once()/sample().
         """
-        roll, pitch, yaw = quaternion_to_euler(*self._sensor.quaternion)
+        quat = body_quaternion(self._sensor.quaternion, self.mount_yaw_deg)
+        roll, pitch, yaw = quaternion_to_euler(*quat)
         return roll, pitch, yaw
 
     # -- reading out -------------------------------------------------------
@@ -273,6 +291,7 @@ class BNO085:
         payload = {
             "roll_offset_deg": round(self._roll_offset, 4),
             "pitch_offset_deg": round(self._pitch_offset, 4),
+            "mount_yaw_deg": self.mount_yaw_deg,
             "calibrated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         Path(path).write_text(json.dumps(payload, indent=2) + "\n")
@@ -283,6 +302,15 @@ class BNO085:
         try:
             data = json.loads(Path(path).read_text())
         except (OSError, ValueError):
+            return False
+        # Files from before IMU_MOUNT_YAW_DEG existed were taken in the raw
+        # sensor frame, i.e. a mount yaw of 0.
+        taken_with = float(data.get("mount_yaw_deg", 0.0))
+        if abs(_wrap_deg(taken_with - self.mount_yaw_deg)) > 0.01:
+            if self.verbose:
+                print(f"BNO085: {Path(path).name} was recorded with mount yaw "
+                      f"{taken_with:g}, now {self.mount_yaw_deg:g} -- ignoring "
+                      "it. Re-run qbi_imu_view --level with the robot flat.")
             return False
         self._roll_offset = float(data.get("roll_offset_deg", 0.0))
         self._pitch_offset = float(data.get("pitch_offset_deg", 0.0))
@@ -297,6 +325,34 @@ class BNO085:
     def stats(self):
         with self._lock:
             return {"samples": self._samples_read, "errors": self._read_errors}
+
+
+def rotate_about_z(vector, degrees):
+    """A sensor-frame vector expressed in the robot's frame, for a sensor
+    whose +x points `degrees` CCW from the robot's +x."""
+    x, y, z = vector
+    if degrees == 0:
+        return (x, y, z)
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return (c * x - s * y, s * x + c * y, z)
+
+
+def body_quaternion(sensor_quat, mount_yaw_deg):
+    """Orientation of the ROBOT from the sensor's (i, j, k, real).
+
+    q_world_body = q_world_sensor * q_sensor_body, where q_sensor_body turns
+    robot-frame vectors into sensor-frame ones: a rotation by -mount_yaw
+    about z. At 180 this negates roll and pitch and shifts yaw by 180.
+    """
+    i1, j1, k1, w1 = sensor_quat
+    if mount_yaw_deg == 0:
+        return (i1, j1, k1, w1)
+    half = math.radians(-mount_yaw_deg) / 2.0
+    k2, w2 = math.sin(half), math.cos(half)          # (0, 0, k2, w2)
+    return (i1 * w2 + j1 * k2,
+            j1 * w2 - i1 * k2,
+            w1 * k2 + k1 * w2,
+            w1 * w2 - k1 * k2)
 
 
 def quaternion_to_euler(i, j, k, real):

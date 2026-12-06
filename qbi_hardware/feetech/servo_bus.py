@@ -56,20 +56,24 @@ class ServoState:
     # Raw fault byte from the servo's Status register. Decode with
     # describe_hardware_error(); 0 means healthy.
     status: int = 0
+    # The error byte from the reply packet's own header. Same bit layout as
+    # Status (voltage / sensor / overheat / overcurrent / overload), sent
+    # with EVERY reply -- it used to be parsed and thrown away.
+    reply_error: int = 0
 
     @property
     def faults(self):
-        """Human-readable fault names, empty when healthy."""
-        return describe_hardware_error(self.status)
+        """Human-readable fault names from either source, empty when healthy."""
+        return describe_hardware_error(self.status | self.reply_error)
 
 
 class FeetechQBi:
     """Driver for a bus of FeeTech STS3215 servos."""
 
-    def __init__(self, port="/dev/ttyAMA0", baud=1_000_000, servo_ids=(),
+    def __init__(self, port=params.SERIAL_PORT, baud=params.BAUD_RATE, servo_ids=(),
                  timeout=params.BUS_READ_TIMEOUT_S, transport="auto",
                  tx_tail_us=0.0,
-                 direction=None):
+                 direction=None, runstop=True, runstop_dir=None):
         # self.servo_ids isn't read anywhere in this class or by any caller
         # (every real caller passes explicit IDs to each method instead) --
         # it exists only so callers who don't care can omit the argument.
@@ -89,6 +93,15 @@ class FeetechQBi:
                                          direction=direction)
         self._protocol = ProtocolPacketHandler(self._port_handler)
 
+        # Runstop (qbi_runstop_daemon): with runstop=True, open() puts a
+        # RunstopGuard in front of every packet, so no write that could move
+        # or energise a servo reaches the bus unless the button daemon is
+        # alive and says RUN. $QBI_NO_RUNSTOP=1 or runstop=False bypasses it
+        # (factory/bench work), loudly.
+        self.runstop = runstop
+        self.runstop_dir = runstop_dir
+        self.runstop_guard = None
+
     @property
     def port(self):
         """The underlying PortHandler -- for diagnostics and tuning."""
@@ -103,9 +116,44 @@ class FeetechQBi:
 
     def open(self):
         self._port_handler.open()
+        self._start_runstop_guard()
 
     def close(self):
+        if self.runstop_guard is not None:
+            # Stop the watcher BEFORE the port goes away; the caller's own
+            # relax (torque 0) has already gone through the gate by now.
+            self.runstop_guard.stop()
+            self.runstop_guard = None
+            self._protocol.gate = None
         self._port_handler.close()
+
+    def _start_runstop_guard(self):
+        # Imported here: the package is only needed once a real bus opens,
+        # which keeps the hardware-free tests' import path unchanged.
+        from qbi_runstop_daemon.runstop_guard import (
+            RunstopGuard, bypass_banner, bypass_requested)
+        if not self.runstop or bypass_requested():
+            import sys
+            print(bypass_banner(str(self._port_handler.port_name)),
+                  file=sys.stderr, flush=True)
+            return
+        guard = RunstopGuard(self._protocol, self._port_handler.port_name,
+                             servo_ids=self.servo_ids,
+                             directory=self.runstop_dir)
+        self._protocol.gate = guard
+        self.runstop_guard = guard
+        try:
+            guard.start()
+        except Exception:
+            self._protocol.gate = None
+            self.runstop_guard = None
+            self._port_handler.close()
+            raise
+
+    @property
+    def runstopped(self):
+        """True while the runstop gate is shut (False when ungated)."""
+        return self.runstop_guard is not None and self.runstop_guard.latched
 
     def is_open(self):
         ser = self._port_handler.ser
@@ -239,15 +287,41 @@ class FeetechQBi:
     def sync_write_torque(self, servo_id, enabled):
         self.write_reg(servo_id, "Torque_Enable", 1 if enabled else 0)
 
-    def read_state(self, servo_id):
+    @staticmethod
+    def state_block():
+        """(start_address, length) of the block every state read fetches."""
         start_addr, _ = CONTROL_TABLE[STATE_FIELDS[0]]
         last_addr, last_size = CONTROL_TABLE[STATE_FIELDS[-1]]
-        block_len = (last_addr + last_size) - start_addr
+        return start_addr, (last_addr + last_size) - start_addr
 
-        raw = self._protocol.read(servo_id, start_addr, block_len)
-        if raw is None:
+    def read_state(self, servo_id):
+        """One servo's state, by an individual READ. None if it didn't answer."""
+        start_addr, block_len = self.state_block()
+        reply = self._protocol.read_with_error(servo_id, start_addr, block_len)
+        if reply is None:
             return None
+        return self._decode_state(reply[1], reply_error=reply[0])
 
+    def read_states(self, servo_ids):
+        """Every listed servo's state in ONE sync-read bus transaction.
+
+        Returns a list aligned with servo_ids: a ServoState, or None for a
+        servo that did not answer. One silent servo costs only its own entry.
+        """
+        servo_ids = list(servo_ids)
+        start_addr, block_len = self.state_block()
+        replies = self._protocol.sync_read(servo_ids, start_addr, block_len)
+        out = []
+        for servo_id in servo_ids:
+            reply = replies.get(servo_id)
+            out.append(None if reply is None
+                       else self._decode_state(reply[1], reply_error=reply[0]))
+        return out
+
+    def _decode_state(self, raw, reply_error=0):
+        """The state block's raw bytes -> ServoState. The one decoder both
+        read paths share, so the field layout lives in one place."""
+        start_addr, _ = self.state_block()
         values = {}
         for name in STATE_FIELDS:
             address, size = CONTROL_TABLE[name]
@@ -267,6 +341,7 @@ class FeetechQBi:
             temperature=values["Present_Temperature"],
             current=values["Present_Current"],
             status=values["Status"],
+            reply_error=reply_error,
         )
 
     # ------------------------------------------------------------------

@@ -266,6 +266,19 @@ def test_gpio_direction_constructs_without_lgpio():
     assert strategy.is_open is False
 
 
+def test_port_handler_uses_the_configured_direction_pin():
+    """PortHandler must take the pin from params, not for_port's GPIO4
+    default -- QBi_PHAT V0 moved BUS_DIR to GPIO17, and toggling the old pin
+    leaves the bus driver off so no servo ever answers."""
+    import qbi_robot_parameters as params
+    handler = PortHandler(port="/dev/ttyAMA0", verbose=False)
+    assert isinstance(handler.direction, GpioDirection)
+    assert handler.direction.gpio == params.BUS_DIRECTION_GPIO, \
+        f"direction on GPIO{handler.direction.gpio}, params says " \
+        f"GPIO{params.BUS_DIRECTION_GPIO}"
+    assert handler.direction.chip == params.BUS_DIRECTION_CHIP
+
+
 def test_gpio_direction_open_raises_when_unavailable():
     """A bus with no direction control puts garbage on the wire. It has to
     fail loudly here rather than degrade into mystery read errors."""

@@ -21,7 +21,7 @@ classified, and the classification is the whole point:
                              servo is driving the line, but its HIGH bits sit
                              under the Pi's VIH, so the UART sees one long
                              low and frames it as zeros. This is the failure
-                             the resistor rework was meant to cure, and it is
+                             V1's resistor rework was meant to cure, and it is
                              distinguishable from silence ONLY here.
 
     mixed non-zero garbage   Levels are marginal or the edges are too slow --
@@ -49,7 +49,7 @@ import lgpio  # noqa: E402
 import serial  # noqa: E402
 
 import qbi_robot_parameters as params  # noqa: E402
-from qbi_hardware.feetech.port_handler import _busy_wait_us  # noqa: E402
+from qbi_hardware.feetech.port_handler import PortHandler, _busy_wait_us  # noqa: E402
 
 REAL_ID = 11          # fl_hip_aa -- any known-present servo
 GHOST_ID = 99         # nobody
@@ -66,10 +66,11 @@ READ_START = 56       # Present_Position block
 # Measure what the robot asks for, not more.
 READ_LENGTH = 15
 
-# Matches port_handler.TIMED_RELEASE_MARGIN_US. Deliberately NOT tcdrain: on
+# The driver's own value, so this tool times the turnaround exactly as the
+# robot does. Deliberately NOT tcdrain: on
 # the Pi 5's PL011 that returns ~3ms after a 60us packet, which holds the
 # buffer on through the entire reply window and crushes the answer.
-RELEASE_MARGIN_US = 80.0
+RELEASE_MARGIN_US = PortHandler.TIMED_RELEASE_MARGIN_US
 
 # How long to keep listening after releasing the bus. Return_Delay is ~500us
 # and a 46-byte reply is ~460us, so 5ms is generous.
@@ -342,7 +343,7 @@ def main(argv=None):
                 print("  Bytes arrive but never resemble a packet.")
             else:
                 print("  Nothing at all. Check the servos still answer over")
-                print("  USB (--port /dev/ttyUSB0) before touching the PCB.")
+                print("  USB (--port /dev/ttyUSB0) before touching the PHAT.")
             return 0
 
         if args.measure_baud:
@@ -405,7 +406,8 @@ def main(argv=None):
     if real == {"SILENT"} and ghost == {"SILENT"}:
         print("  Both silent. The reply is not reaching the UART at all --")
         print("  check that the reply's LOW is deep enough to frame a start")
-        print("  bit, and that OE really is released (scope GPIO4).")
+        print(f"  bit, and that BUS_DIR really is released (GPIO"
+              f"{params.BUS_DIRECTION_GPIO} low; U8 then high-Z).")
     elif real == ghost:
         print("  Real and ghost look IDENTICAL, so whatever came back is not")
         print("  a servo reply -- it is the idle line or a stuck input.")

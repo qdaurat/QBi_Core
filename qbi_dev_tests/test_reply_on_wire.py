@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Is a servo reply physically present on DATA_LINE? Your multimeter decides.
+"""Is a servo reply physically present on the bus? Your multimeter decides.
+
+Written for V1's RX-divider fault. On QBi_PHAT V0 the bus is TP5
+(SERVO_DATA); read "DATA_LINE" below as TP5 and "resistor rework" as
+"the receive path (U9, R24)".
 
     python3 qbi_dev_tests/test_reply_on_wire.py
 
@@ -17,7 +21,7 @@ DATA_LINE. The same flood aimed at a nonexistent ID gets no reply, so:
 
     V(flood ID 99) - V(flood ID 11)  ==  the reply's energy, on your meter
 
-Put the RED probe on DATA_LINE (buffer output / R1's line-side pad) and
+Put the RED probe on TP5 (V1: DATA_LINE, R1's line-side pad) and
 BLACK on GND, then follow the prompts. Each phase holds for 15 seconds.
 
 NOT part of the automated test suite -- floods a real bus.
@@ -82,7 +86,7 @@ def main(argv=None):
     print(__doc__.split("NOT part")[0])
     readings = []
     try:
-        input("Probes on DATA_LINE and GND? Press Enter to start...")
+        input("Probes on TP5 (bus) and GND? Press Enter to start...")
         for round_number in range(1, ROUNDS + 1):
             for servo_id, label in ((REAL_ID, f"ID {REAL_ID} (real servo)"),
                                     (GHOST_ID, f"ID {GHOST_ID} (nobody)")):
