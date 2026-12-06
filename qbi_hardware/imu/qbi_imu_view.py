@@ -43,8 +43,8 @@ def build_parser():
                    help="treat the starting heading as yaw = 0")
     p.add_argument("--level", action="store_true",
                    help="record the CURRENT attitude as level and save it. "
-                        "Run once with the robot standing flat -- fall "
-                        "detection is meaningless until you do.")
+                        "Run once with the robot standing flat -- roll and "
+                        "pitch are the sensor's, not the robot's, until you do.")
     return p
 
 

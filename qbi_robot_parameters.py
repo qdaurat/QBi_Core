@@ -23,25 +23,23 @@ is qbi_hardware/servo_driver.py's safe_range_deg().
 
 # Servo bus transport.
 #
-# The robot now talks to the servos through the custom PCB, over the Pi's own
-# UART on GPIO14/15 -- NOT the old USB-serial adapter. An SN74AHCT126 buffer
-# level-shifts 3.3V -> 5V, and its output-enable is on GPIO4, so software owns
-# the half-duplex turnaround (see qbi_hardware/feetech/bus_direction.py).
+# The robot talks to the servos through the QBi_PHAT V0 board, over the Pi's
+# own UART on GPIO14/15 (`dtoverlay=uart0-pi5`, no ",ctsrts"). The bus is 5 V
+# (R25 pull-up); NXU0101 translators U8 (TX, output-enable on BUS_DIR =
+# GPIO17) and U9 (RX, always on) level-shift to the Pi's 3.3 V, so software
+# owns the half-duplex turnaround (see qbi_hardware/feetech/bus_direction.py).
 #
 # The USB adapter still works: pass --port /dev/ttyUSB0 and the transport is
 # auto-detected from the device name, no other flags needed.
 #
-# NOTE: /dev/ttyAMA0 is the Pi's primary header UART. It ships as a Linux
-# serial console, which will fight the servos for the wire. Both the getty and
-# the kernel console have to be off:
+# NOTE: /dev/ttyAMA0 must not carry a Linux serial console, which would fight
+# the servos for the wire. On this robot both are already off (2026-12-05):
 #     sudo systemctl disable --now serial-getty@ttyAMA0.service
-#     remove `console=serial0,115200` from /boot/firmware/cmdline.txt
+#     `console=serial0,115200` removed from /boot/firmware/cmdline.txt
 #
-# CURRENT STATE (2026-08-14): back on the USB adapter. The PCB's UART RX path
-# is blocked by the divider level problem (see CLAUDE.md known issues) until
-# the resistor rework lands; over USB all 12 servos ping at 100%. To go back
-# to the PCB after the rework, set this to "/dev/ttyAMA0" -- transport
-# selection is automatic from the device name.
+# STATE (2026-12-05): the PHAT's servo path passed the bring-up guide's static
+# test E4 (TP5 5.1 V / 0.02 V / 5.1 V, GPIO15 reads it back). Servo scan over
+# the PHAT (guide F1) not yet run.
 SERIAL_PORT = "/dev/ttyAMA0"
 BAUD_RATE = 250_000
 
@@ -72,10 +70,11 @@ CALIB_OFFSETS = [-4.64, 8.88, -86.26, -4.85, 6.42, 82.4, 7.75, 2.55, -97.51, 3.9
 MOTOR_DIRS = [-1, -1, -1, -1, 1, 1, -1, -1, -1, -1, 1, 1]
 
 # Direction pin for the half-duplex buffer: HIGH = Pi drives the bus,
-# LOW = high-Z so a servo can reply. GPIO4 sits on gpiochip4 ("pinctrl-rp1",
-# the RP1 header controller) on a Pi 5 -- verified with lgpio on this robot,
-# NOT the gpiochip0 you'd get on a Pi 4.
-BUS_DIRECTION_GPIO = 4
+# LOW = high-Z so a servo can reply. GPIO17 (J1 pin 11, BUS_DIR on QBi_PHAT V0;
+# V1 used GPIO4, which the PHAT doesn't connect). Header GPIOs sit on gpiochip4
+# ("pinctrl-rp1", the RP1 header controller) on a Pi 5 -- verified with lgpio on
+# this robot, NOT the gpiochip0 you'd get on a Pi 4.
+BUS_DIRECTION_GPIO = 17
 BUS_DIRECTION_CHIP = 4
 
 # Extra microseconds to hold the bus after the kernel says our bytes are out.
@@ -706,34 +705,81 @@ EYES_FPS = 30.0
 EYES_SOCKET = "\0qbi_eyes"
 
 
+# -- lidar (SLAMTEC RPLidar C1) ---------------------------------------------
+
+# The PHAT's J9 header: UART4 on GPIO12/13 (dtoverlay=uart4-pi5). The lidar
+# lives there for good (2026-12-06); the USB adapter (CP2102N) was only a
+# preliminary test and is no longer looked for. To try another port anyway,
+# pass RPLidarC1(port=...).
+LIDAR_PORT = "/dev/ttyAMA4"
+LIDAR_BAUD = 460_800
+
+# Scan mode 1 is "DenseBoost", the C1's own typical mode: 5000 samples/s in
+# 84-byte capsules of 40, so 10.5 kB/s against 25 kB/s for Standard mode.
+LIDAR_SCAN_MODE = 1
+
+# Yaw of the lidar's zero mark relative to the robot's +x, degrees, CCW
+# positive. NOT MEASURED YET: the map is right but may be rotated until the
+# lidar is mounted and this is set.
+LIDAR_YAW_OFFSET_DEG = 0.0
+
+
+# -- IMU (BNO085 on the PHAT's U7 header) -------------------------------------
+
+# Yaw of the SENSOR's frame relative to the robot's, degrees, CCW positive
+# about +z: the direction the sensor's +x points, measured from the robot's
+# +x (forward). 180 = sensor +x points BACKWARD and +y RIGHT, z still up --
+# the Pi sits with its USB ports facing the back of the robot (2026-12-06).
+# bno085.py rotates the quaternion, accel and gyro by this, so everything
+# downstream is in the robot's REP-103 frame. Changing it invalidates
+# imu_mounting.json: re-run `qbi_imu_view --level`.
+IMU_MOUNT_YAW_DEG = 180.0
+
+
 # -- control loop and coordinated motion -----------------------------------
 
 # The rate the whole input -> gait -> IK -> bus loop runs at.
 CONTROL_HZ = 50.0
 CONTROL_DT = 1.0 / CONTROL_HZ
 
-# Control ticks between servo telemetry reads. 1 = read every tick.
+# Control ticks between servo telemetry polls. 1 = poll every tick.
 #
 # WRITES and READS do not need the same rate and never did. Position commands
-# ARE the gait, so they go out every tick. Reads only feed the safety
-# monitor: temperature moves on a timescale of tens of seconds, so refreshing
-# each servo about once a second is ample.
+# ARE the gait, so they go out every tick. Reads feed the safety monitor and
+# the --servo-log CSV: temperature moves on a timescale of tens of seconds.
 #
-# poll every   reads/s   per servo   samples in the 5s dropout grace
-#          1     50.0      4.17Hz         20.8
-#          2     25.0      2.08Hz         10.4
-#          4     12.5      1.04Hz          5.2     <- here
-#          8      6.2      0.52Hz          2.6     too thin to judge a servo
+# Each poll is ONE sync-read of a whole chain (SERVO_CHAINS, 3 servos), so
+# every servo comes round once per len(SERVO_CHAINS) polls:
 #
-# The floor is set by SafetyMonitor's dropout test, not by temperature: it
-# flags a servo that misses more than dropout_ratio of its reads inside
-# dropout_grace_s, and that verdict needs enough samples to mean something.
-# At 4 there are ~5 per servo per window, which is thin but workable. Going
-# further wants a longer grace period to match.
+# poll every   polls/s   per servo   samples in the 5s dropout grace
+#          1     50.0      12.5Hz         62
+#          2     25.0      6.25Hz         31
+#          4     12.5      3.13Hz         16     <- here
+#          8      6.2      1.56Hz          8
+#
+# (Before sync-read it was one servo per poll: 1.04Hz per servo at 4.)
+# Bus cost, measured 2026-12-05 at 250k with the 12-servo sync-write: a poll
+# tick takes 7.8ms of the 20ms, a tick without one 4.4ms. A chain whose
+# servos are all silent costs its full wait instead, ~5ms.
 #
 # NOTE this does NOT make a marginal bus work. A failed read fails per-BIT;
 # doing fewer of them buys fewer failures, not any successes.
 SERVO_POLL_EVERY_N_TICKS = 4
+
+# Which servos share a daisy chain (a cable run from one J4-J8 header), as
+# joint INDICES into JOINT_NAMES. Used twice: each telemetry poll sync-reads
+# one chain, and the servo monitor reports a chain whose servos ALL went
+# silent together as one cable/header fault instead of three servo faults.
+#
+# One chain per leg, CONFIRMED by the user 2026-12-06: 11-12-13 front left,
+# 21-22-23 front right, 31-32-33 rear left, 41-42-43 rear right. If the
+# wiring ever changes, fix it here; nothing else needs to change.
+SERVO_CHAINS = {
+    "FL": [0, 1, 2],
+    "FR": [3, 4, 5],
+    "RL": [6, 7, 8],
+    "RR": [9, 10, 11],
+}
 
 # Fraction of one control tick each joint is given to finish its move when
 # ServoDriver.command(sync_time=...) is coordinating them.

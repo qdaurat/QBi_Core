@@ -60,13 +60,17 @@ class RobotController:
                  stand_height=params.STAND_HEIGHT_MM, body_shift_y_mm=None,
                  stance_x_offset_mm=None, ramp_seconds=1.5,
                  sync_moves=True, gait=None, march_in_place=None,
-                 voice=None, verbose=True):
+                 voice=None, servo_log=None, verbose=True):
         self.driver = driver          # None => dry run
         self.joystick = joystick      # None => no gamepad
         self.imu = imu                # None => no IMU
         self.monitor = monitor        # None => no safety supervision
         self.voice = voice            # None => CIRCLE just prints
+        self.servo_log = servo_log    # None => no CSV (qbi_monitor.servo_log)
         self.verbose = verbose
+        # Last 12 angles sent, so each logged sample carries what its joint
+        # was told to do next to what it reports.
+        self._last_command = None
 
         self.ik = QBiKinematics()
         gait_kwargs = {}
@@ -130,6 +134,12 @@ class RobotController:
         self.halted = False
         self.relaxed = False
 
+        # Set while the button's runstop has the servos limp (see
+        # qbi_runstop_daemon). Separate from `relaxed` on purpose: a fault
+        # recovery must never cancel a runstop, nor the other way round.
+        self.runstopped = False
+        self._next_resume_try = 0.0
+
     # -- one tick ----------------------------------------------------------
 
     def joint_angles(self, foot_targets):
@@ -150,17 +160,28 @@ class RobotController:
         foot_targets = self.gait.update(dt=dt)
         angles = self.joint_angles(foot_targets)
 
-        if self.driver is not None and not self.relaxed:
+        if self.driver is not None:
+            self._check_runstop()
+
+        if self.driver is not None and self.runstopped:
+            # Limp, but keep the telemetry flowing: reads pass the runstop
+            # gate, and the monitor and status line stay truthful.
+            if self.tick % params.SERVO_POLL_EVERY_N_TICKS == 0:
+                for index, state in self.driver.poll_group():
+                    self.on_servo_sample(index, state)
+        elif self.driver is not None and not self.relaxed:
             # sync_time is a FRACTION of the tick so the joints arrive early
             # and hold, rather than racing the next command's deadline.
             self.driver.command(angles, sync_time=self._sync_time(dt))
+            self._last_command = angles
             # Telemetry runs SLOWER than the commands. Position writes are
-            # the gait and go out every tick; reads only feed the safety
-            # monitor, and temperature does not move in 20ms. One servo per
-            # poll, round-robin, so every joint still comes round regularly.
+            # the gait and go out every tick; reads feed the safety monitor
+            # and the CSV, and temperature does not move in 20ms. Each poll
+            # sync-reads one chain (3 servos), round-robin, so every joint
+            # comes round every len(SERVO_CHAINS) polls.
             if self.tick % params.SERVO_POLL_EVERY_N_TICKS == 0:
-                index, state = self.driver.poll_one()
-                self.on_servo_sample(index, state)
+                for index, state in self.driver.poll_group():
+                    self.on_servo_sample(index, state)
 
         if self.monitor is not None and not self._supervise():
             self.tick += 1
@@ -203,6 +224,47 @@ class RobotController:
             self.halted = True
             self.running = False
         return False
+
+    def _check_runstop(self):
+        """Follow the button's runstop. The bus gate has already made the
+        servos limp; this only stops the loop from commanding and brings
+        torque back once the daemon allows it."""
+        latched = getattr(self.driver, "runstopped", False)
+        if latched and not self.runstopped:
+            self.runstopped = True
+            reason = getattr(self.driver, "runstop_reason", "")
+            print(f"  !! RUNSTOP{': ' + reason if reason else ''} "
+                  f"-- torque OFF")
+        elif not latched and self.runstopped:
+            self.runstopped = False      # gate gone (bus closed / bypassed)
+            return
+        if (self.runstopped and not self.relaxed and not self.halted
+                and getattr(self.driver, "runstop_clear", False)
+                and time.monotonic() >= self._next_resume_try):
+            self._resume_after_runstop()
+
+    def _resume_after_runstop(self):
+        """Torque back on after a runstop, restoring the previous task.
+
+        Unlike a fault resume, the stand/sit state is KEPT: the robot gets
+        back up if it was standing. The locomotion command and body pose are
+        zeroed so it does not stride off while getting up -- the pad or the
+        behavior re-issues them on the next tick.
+        """
+        # One attempt a second at most, so a servo that will not answer does
+        # not turn into a resume attempt every tick.
+        self._next_resume_try = time.monotonic() + 1.0
+        if not self.driver.resume_after_runstop(measured_first=True):
+            print("  !! runstop released, but could not read every servo -- "
+                  "staying limp")
+            return
+        self.gait.set_command(0.0, 0.0, 0.0)
+        self.gait.set_body_pose(0.0, 0.0, 0.0)
+        if not self.ramp_from_measured():
+            self.driver.latch_runstop("resume ramp aborted")
+            return
+        self.runstopped = False
+        print("  -> runstop released: torque back ON, resuming")
 
     def _relax_now(self, reason):
         self.relaxed = True
@@ -312,6 +374,12 @@ class RobotController:
         if self.monitor is not None:
             self.monitor.note_servo(index, state)
 
+        if self.servo_log is not None:
+            commanded = (None if self._last_command is None
+                         else self._last_command[index])
+            self.servo_log.write(index, state, tick=self.tick,
+                                 commanded_deg=commanded)
+
     def _read_input(self):
         if self.joystick is None or not self.joystick.connected:
             self.gait.set_command(self.manual_stride, self.manual_turn,
@@ -405,8 +473,14 @@ class RobotController:
 
         # Before the loop's first command goes out: servos run unlimited, so
         # close whatever gap exists between where the robot actually is and
-        # where the gait wants it, gradually.
-        self.ramp_from_measured()
+        # where the gait wants it, gradually. Not while the runstop is
+        # engaged: step() ramps on its own once the daemon allows torque.
+        if getattr(self.driver, "runstopped", False):
+            print(f"  !! starting in RUNSTOP "
+                  f"({getattr(self.driver, 'runstop_reason', '')}) -- "
+                  f"torque comes on once it clears")
+        else:
+            self.ramp_from_measured()
 
         self.running = True
         started = time.monotonic()
@@ -470,8 +544,8 @@ class RobotController:
     def _print_read_report(self):
         """Bus read reliability over the whole run, per servo.
 
-        poll_one() refreshes one servo per tick round-robin, so over a run of
-        any length every servo gets a comparable number of attempts. A single
+        poll_group() refreshes one chain per poll round-robin, so over a run
+        of any length every servo gets a comparable number of attempts. A single
         bad row is a connector or a cable; every row equally bad is the bus
         itself.
         """
@@ -490,7 +564,8 @@ class RobotController:
 
     def sit_and_stop(self):
         """Lower the robot gently, then leave the servos holding a sane pose."""
-        if self.driver is None or self.relaxed or self.halted:
+        if (self.driver is None or self.relaxed or self.halted
+                or self.runstopped):
             # Torque is already off (or deliberately killed by a fault) --
             # re-energising 12 servos just to sit down would undo exactly
             # what the safety monitor decided.
@@ -646,6 +721,8 @@ class RobotController:
             # limp on the floor -- step() sends nothing while relaxed, so
             # those numbers were the gait talking to itself.
             line += " | RELAXED (not commanding)"
+        if self.runstopped:
+            line += " | RUNSTOP (button)"
         if self.imu is not None:
             r, p, y = self.imu.rpy()
             line += f" | roll={r:+6.1f} pitch={p:+6.1f} yaw={y:+6.1f}"
@@ -670,6 +747,9 @@ def build_parser():
                         "nothing in the safety monitor depends on it")
     p.add_argument("--no-safety", action="store_true",
                    help="disable the safety monitor entirely (not recommended)")
+    p.add_argument("--no-runstop", action="store_true",
+                   help="drive the servos WITHOUT the button runstop daemon "
+                        "(bench only; same as QBI_NO_RUNSTOP=1)")
     p.add_argument("--retry-after", type=float, default=60.0, metavar="SEC",
                    help="seconds to stay relaxed after a fault (default 60)")
     p.add_argument("--max-retries", type=int, default=3,
@@ -743,6 +823,10 @@ def build_parser():
     p.add_argument("--duration", type=float, default=None, metavar="SEC",
                    help="stop automatically after this long")
     p.add_argument("--port", default=params.SERIAL_PORT)
+    p.add_argument("--servo-log", metavar="PATH", default=None,
+                   help="write every servo telemetry sample to this CSV "
+                        "(commanded vs measured angle, load, temperature, "
+                        "faults, failed reads); with --hardware only")
     p.add_argument("--quiet", action="store_true")
     return p
 
@@ -794,7 +878,8 @@ def main(argv=None, input_handler=None, defaults=None):
         driver = ServoDriver(
             port=args.port,
             speed=params.SERVO_SPEED if args.speed is None else args.speed,
-            verbose=not args.quiet)
+            verbose=not args.quiet,
+            runstop=not args.no_runstop)
         try:
             driver.open()
         except Exception as exc:
@@ -836,8 +921,20 @@ def main(argv=None, input_handler=None, defaults=None):
             driver.close()
             return 2
 
+    servo_log = None
+    if args.servo_log:
+        if driver is None:
+            print("--servo-log needs --hardware (a dry run reads no servos); "
+                  "ignoring it")
+        else:
+            from qbi_monitor.servo_log import ServoLog
+            servo_log = ServoLog(args.servo_log, driver.joint_names,
+                                 driver.servo_ids,
+                                 to_degrees=driver.steps_to_degrees)
+            print(f"Servo telemetry -> {args.servo_log}")
+
     controller = RobotController(driver=driver, joystick=joystick, imu=imu,
-                                 monitor=monitor,
+                                 monitor=monitor, servo_log=servo_log,
                                  stand_height=args.stand_height,
                                  body_shift_y_mm=args.body_shift_y_mm,
                                  stance_x_offset_mm=args.stance_x_offset_mm,
@@ -864,6 +961,9 @@ def main(argv=None, input_handler=None, defaults=None):
             joystick.stop()
         if imu:
             imu.stop()
+        if servo_log:
+            servo_log.close()
+            print(f"Servo telemetry: {servo_log.rows} rows in {servo_log.path}")
         if driver:
             # If a fault already killed torque, don't re-open the bus just to
             # relax again -- and never relax a robot that shut down cleanly

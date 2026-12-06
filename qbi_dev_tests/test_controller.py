@@ -58,6 +58,11 @@ class FakeDriver:
         self.polls += 1
         return index, None
 
+    def poll_group(self):
+        group = params.SERVO_CHAINS[list(params.SERVO_CHAINS)[self.polls % 4]]
+        self.polls += 1
+        return [(index, None) for index in group]
+
     def relax(self):
         pass
 
@@ -535,13 +540,16 @@ def test_step_commands_twelve_angles():
 def test_servo_samples_reach_the_safety_monitor():
     """on_servo_sample is the hook servo watchers extend. If an
     override forgets to call super(), the monitor silently stops being fed
-    and overheat / fault-flag / dropout detection quietly dies."""
+    and overheat / fault-flag / dropout detection quietly dies.
+
+    Each poll is one chain's sync-read, so it must deliver EVERY servo of
+    that chain, and four polls must cover all twelve joints exactly once."""
     class SpyMonitor:
         def __init__(self):
-            self.samples = 0
+            self.indices = []
 
         def note_servo(self, index, state):
-            self.samples += 1
+            self.indices.append(index)
 
         def update(self, gait=None, now=None):
             from qbi_monitor.safety import Verdict
@@ -550,13 +558,13 @@ def test_servo_samples_reach_the_safety_monitor():
     monitor = SpyMonitor()
     controller = RobotController(driver=FakeDriver(), monitor=monitor,
                                  ramp_seconds=0.0, verbose=False)
-    ticks = 6 * params.SERVO_POLL_EVERY_N_TICKS
+    polls = len(params.SERVO_CHAINS)
+    ticks = polls * params.SERVO_POLL_EVERY_N_TICKS
     for _ in range(ticks):
         controller.step()
-    assert monitor.samples == 6, (
-        f"monitor got {monitor.samples} samples over {ticks} ticks, expected "
-        f"6 at 1 poll per {params.SERVO_POLL_EVERY_N_TICKS} ticks")
-
+    assert sorted(monitor.indices) == list(range(12)), (
+        f"{polls} polls over {ticks} ticks fed the monitor {monitor.indices}, "
+        f"expected each of the 12 joints once")
 
 def test_telemetry_polls_slower_than_the_commands():
     """Reads are throttled to one servo every SERVO_POLL_EVERY_N_TICKS.
@@ -608,6 +616,28 @@ def test_relaxed_controller_sends_nothing():
     controller.relaxed = True
     assert controller.step() is not None or True
     assert controller.driver.commands == []
+
+
+def test_servo_log_gets_every_sample_with_its_commanded_angle():
+    """--servo-log: each polled sample is logged next to the angle its joint
+    was last commanded, which is what turns a CSV into "this knee was told
+    -60 and sat at -40 with load pinned" after a run."""
+    class SpyLog:
+        def __init__(self):
+            self.rows = []
+
+        def write(self, index, state, tick=0, commanded_deg=None):
+            self.rows.append((index, commanded_deg))
+
+    log = SpyLog()
+    controller = RobotController(driver=FakeDriver(), servo_log=log,
+                                 ramp_seconds=0.0, verbose=False)
+    controller.step()
+    sent = controller.driver.commands[-1]
+    first_chain = list(params.SERVO_CHAINS.values())[0]
+    assert [i for i, _ in log.rows] == first_chain, log.rows
+    for index, commanded in log.rows:
+        assert commanded == sent[index], (index, commanded, sent[index])
 
 
 def main():

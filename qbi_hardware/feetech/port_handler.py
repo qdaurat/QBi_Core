@@ -7,11 +7,12 @@ hardware involved.
 
 It DOES own one piece of electrical reality: who is currently allowed to
 drive the half-duplex bus. See bus_direction.py -- over the USB adapter that
-is nobody's problem, but over the custom PCB's UART link the turnaround and
-the resulting self-echo are both handled here, once, so nothing above this
+is nobody's problem, but over QBi_PHAT's UART link (BUS_DIR on GPIO17) the
+turnaround and the resulting self-echo are both handled here, once, so nothing above this
 file has to know which cable is plugged in.
 """
 
+import select
 import threading
 import time
 
@@ -24,11 +25,15 @@ import qbi_robot_parameters as params
 class PortHandler:
     """Opens the port and moves bytes, managing bus direction as it goes."""
 
-    def __init__(self, port="/dev/ttyAMA0", baud=1_000_000,
+    def __init__(self, port=params.SERIAL_PORT, baud=params.BAUD_RATE,
                  timeout=params.BUS_READ_TIMEOUT_S,
                  direction=None, transport="auto", tx_tail_us=0.0,
-                 verbose=False):
+                 verbose=False, exclusive=True):
         self.port_name = port
+        # flock() the tty on open, so only ONE process can own the servo bus.
+        # Two owners would collide on the half-duplex wire anyway; it also
+        # lets the runstop daemon tell "someone owns the bus" from "nobody".
+        self.exclusive = exclusive
         self.baud = baud
         self.timeout = timeout
         self.ser = None
@@ -42,7 +47,9 @@ class PortHandler:
         self.tx_tail_us = tx_tail_us
 
         self.direction = direction if direction is not None else for_port(
-            port, transport=transport, verbose=verbose)
+            port, gpio=params.BUS_DIRECTION_GPIO,
+            chip=params.BUS_DIRECTION_CHIP, transport=transport,
+            verbose=verbose)
 
         # Diagnostics, read by the bring-up tooling.
         self.echo_bytes_dropped = 0
@@ -59,7 +66,17 @@ class PortHandler:
         self.close()
 
     def open(self):
-        self.ser = serial.Serial(self.port_name, self.baud, timeout=self.timeout)
+        try:
+            self.ser = serial.Serial(self.port_name, self.baud,
+                                     timeout=self.timeout,
+                                     exclusive=self.exclusive)
+        except serial.SerialException as exc:
+            if self.exclusive and "lock" in str(exc).lower():
+                raise serial.SerialException(
+                    f"{self.port_name} is already owned by another process "
+                    f"(the servo bus is exclusive). Stop the other script "
+                    f"first; `fuser -v {self.port_name}` names it.") from exc
+            raise
         try:
             self.direction.open()
         except Exception:
@@ -92,7 +109,13 @@ class PortHandler:
     # the bus. Covers the (small) lag between write() returning and the UART
     # actually starting to shift bits out. Releasing EARLY truncates our own
     # packet; the echo drain detects that (short echo -> echo_timeouts).
-    TIMED_RELEASE_MARGIN_US = 80.0
+    # Releasing LATE is just as fatal: the servo starts its reply only
+    # ~40-80us after our last stop bit (Return_Delay_Time=250 does NOT buy
+    # the 500us it should), and U8 drowns whatever it sends while BUS_DIR is
+    # still high. Measured on QBi_PHAT V0 at 250k, 2026-12-05: 300/300 reads
+    # for any margin from -20 to +40us, losses below and above. 80 (the old
+    # value) ate the reply's first 0xFF on every read, so nothing parsed.
+    TIMED_RELEASE_MARGIN_US = 10.0
 
     def write_bytes(self, data):
         """Send a packet, then hand the bus back to the servos.
@@ -137,7 +160,7 @@ class PortHandler:
                         _busy_wait_us(self.tx_tail_us)
             finally:
                 # Even if the write raised, the bus must go back to receive --
-                # otherwise the buffer keeps driving the line and every
+                # otherwise U8 keeps driving the line and every
                 # subsequent read on this bus fails for unrelated-looking
                 # reasons.
                 self.direction.end_transmit()
@@ -166,6 +189,40 @@ class PortHandler:
     def read_bytes(self, n):
         with self.lock:
             return self.ser.read(n)
+
+    def read_bytes_within(self, n, budget_s):
+        """Read up to n bytes, waiting at most budget_s in total.
+
+        For replies longer than the port's own timeout can cover (a SYNC
+        READ's reply train). Returns early once n bytes are in; on a timeout
+        returns whatever arrived, so the caller can still use the replies of
+        the servos that did answer.
+        """
+        deadline = time.monotonic() + budget_s
+        buf = bytearray()
+        with self.lock:
+            while len(buf) < n:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                waiting = self.ser.in_waiting
+                if waiting:
+                    buf += self.ser.read(min(waiting, n - len(buf)))
+                    continue
+                try:
+                    ready, _, _ = select.select([self.ser.fileno()], [], [],
+                                                remaining)
+                except (AttributeError, OSError, ValueError):
+                    # Not a real file descriptor (a test double): fall back
+                    # to a short blocking read.
+                    chunk = self.ser.read(n - len(buf))
+                    if not chunk:
+                        break
+                    buf += chunk
+                    continue
+                if not ready:
+                    break
+        return bytes(buf)
 
     # -- diagnostics -------------------------------------------------------
 

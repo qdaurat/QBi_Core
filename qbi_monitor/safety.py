@@ -89,7 +89,8 @@ class SafetyMonitor:
 
         self.servos = (ServoHealthMonitor(
             joint_names=getattr(driver, "joint_names", None),
-            servo_ids=getattr(driver, "servo_ids", None))
+            servo_ids=getattr(driver, "servo_ids", None),
+            chains=self._chains_for(driver))
             if enable_servo_health else None)
         self.battery = BatteryMonitor(interval_s=battery_interval_s) if enable_battery else None
 
@@ -122,6 +123,16 @@ class SafetyMonitor:
         return True
 
     # -- per-tick ----------------------------------------------------------
+
+    @staticmethod
+    def _chains_for(driver):
+        """params.SERVO_CHAINS, but only when the driver has the full robot's
+        servos -- the chain indices mean nothing for a bench subset."""
+        import qbi_robot_parameters as params
+        ids = getattr(driver, "servo_ids", None)
+        if ids is not None and list(ids) == list(params.SERVO_IDS):
+            return params.SERVO_CHAINS
+        return None
 
     def note_servo(self, index, state):
         """Hand over one round-robin servo sample from the control loop."""

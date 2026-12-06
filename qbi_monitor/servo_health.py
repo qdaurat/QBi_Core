@@ -1,8 +1,9 @@
 """Watch the servos for heat, faults, and a dying bus.
 
-Fed from the controller's existing round-robin poll, so this costs no extra
-serial traffic. Each servo is refreshed about 4x/second (50Hz / 12 servos) --
-plenty for temperature, which moves slowly, and adequate for fault flags.
+Fed from the controller's telemetry poll, so this costs no extra serial
+traffic. Each poll sync-reads one chain of servos (params.SERVO_CHAINS), so
+every servo is refreshed ~3x/second at the default poll rate -- plenty for
+temperature, which moves slowly, and adequate for fault flags.
 
 Three failure modes, all of which previously went unnoticed:
 
@@ -26,11 +27,13 @@ Max_Temperature_Limit regardless of what this module decides.
 and sensor faults. The Status byte was already inside the block being read
 every tick; nothing decoded it until now.
 
-**Bus dropouts.** ServoDriver.poll_one() swallows read exceptions so a
-dropped packet can't stall the gait -- correct, but it means a servo whose
-connector has shaken loose just quietly stops responding and one leg goes
-dead with no error anywhere. Tracking per-servo success rate catches a
-failing cable before it becomes a mystery.
+**Bus dropouts.** ServoDriver's polls swallow read errors so a dropped
+packet can't stall the gait -- correct, but it means a servo whose connector
+has shaken loose just quietly stops responding and one leg goes dead with no
+error anywhere. Tracking per-servo success rate catches a failing cable
+before it becomes a mystery. Reports say WHICH servo (joint and bus id), how
+long since it last answered, and -- when every servo on one chain went silent
+together -- that it is the chain's cable or header, not three servos.
 """
 
 import time
@@ -61,7 +64,14 @@ class ServoHealthReport:
     hot: list = field(default_factory=list)
     faulted: list = field(default_factory=list)
     silent: list = field(default_factory=list)
+    # Chains (params.SERVO_CHAINS names) whose servos are ALL silent: one
+    # cable or header fault rather than several servo faults.
+    silent_chains: list = field(default_factory=list)
+    # One human-readable line per silent servo or chain, for the reason.
+    silent_detail: list = field(default_factory=list)
     hottest_c: float = 0.0
+    # Which servo is hottest, as "joint (id N)". Empty with no telemetry.
+    hottest: str = ""
     # Longest any servo has currently been sitting at or above the stop
     # threshold. 0 when none is. Worth showing: it is the difference between
     # "warm" and "90 seconds from a shutdown".
@@ -75,9 +85,12 @@ class ServoHealthMonitor:
     def __init__(self, joint_names=None, servo_ids=None,
                  max_temp_c=DEFAULT_MAX_TEMP_C,
                  dropout_ratio=0.5, dropout_grace_s=5.0,
-                 overheat_sustain_s=OVERHEAT_SUSTAIN_S):
+                 overheat_sustain_s=OVERHEAT_SUSTAIN_S, chains=None):
         self.joint_names = joint_names or []
         self.servo_ids = servo_ids or []
+        # {chain name: [joint index, ...]} -- servos sharing one cable run.
+        # None/empty disables the chain-level verdict.
+        self.chains = dict(chains or {})
 
         self.max_temp_c = max_temp_c
         self.warn_temp_c = max_temp_c - WARN_MARGIN_C
@@ -96,6 +109,12 @@ class ServoHealthMonitor:
         self.faults = {}
         self.attempts = {}
         self.successes = {}
+        # index -> monotonic time of its last good reply, and how many
+        # attempts in a row have failed since. The two numbers that tell "a
+        # flaky connector" (misses scattered, recent reply) from "unplugged"
+        # (long streak, last reply long ago).
+        self.last_seen = {}
+        self.misses_in_row = {}
         self._started = None
 
     def adopt_servo_limits(self, driver):
@@ -126,8 +145,11 @@ class ServoHealthMonitor:
 
         self.attempts[index] = self.attempts.get(index, 0) + 1
         if state is None:
+            self.misses_in_row[index] = self.misses_in_row.get(index, 0) + 1
             return
 
+        self.misses_in_row[index] = 0
+        self.last_seen[index] = now
         self.successes[index] = self.successes.get(index, 0) + 1
         self.temperatures[index] = state.temperature
         self.loads[index] = abs(state.load)
@@ -143,7 +165,9 @@ class ServoHealthMonitor:
         report = ServoHealthReport()
 
         if self.temperatures:
-            report.hottest_c = max(self.temperatures.values())
+            hottest_index = max(self.temperatures, key=self.temperatures.get)
+            report.hottest_c = self.temperatures[hottest_index]
+            report.hottest = self.label(hottest_index)
 
         for index, temperature in self.temperatures.items():
             elapsed = self._track_over_threshold(index, temperature, now)
@@ -160,19 +184,23 @@ class ServoHealthMonitor:
                 report.hot.append(self._name(index))
 
         for index, faults in self.faults.items():
-            report.faulted.append(f"{self._name(index)}: {', '.join(faults)}")
+            report.faulted.append(f"{self.label(index)}: {', '.join(faults)}")
 
-        report.silent = self._silent_servos(now)
+        silent_indices = self._silent_servos(now)
+        report.silent = [self._name(i) for i in silent_indices]
+        report.silent_chains, report.silent_detail = self._describe_silence(
+            silent_indices, now)
 
         reasons = []
         if report.overheating:
             reasons.append(f"overheating: {', '.join(report.overheating)} "
-                           f"({report.hottest_c:.0f}C, limit {self.max_temp_c:.0f}C, "
+                           f"(hottest {report.hottest} {report.hottest_c:.0f}C, "
+                           f"limit {self.max_temp_c:.0f}C, "
                            f"{report.over_threshold_s / 60.0:.1f} min over)")
         if report.faulted:
             reasons.append("servo faults: " + "; ".join(report.faulted))
         if report.silent:
-            reasons.append(f"not responding: {', '.join(report.silent)}")
+            reasons.append("not responding: " + "; ".join(report.silent_detail))
 
         report.ok = not reasons
         report.reason = " | ".join(reasons)
@@ -200,17 +228,57 @@ class ServoHealthMonitor:
         return None if since is None else max(0.0, now - since)
 
     def _silent_servos(self, now):
-        """Servos missing most of their reads, once past the grace period."""
+        """Indices of servos missing most of their reads, past the grace period."""
         if self._started is None or (now - self._started) < self.dropout_grace_s:
             return []
         silent = []
-        for index, attempts in self.attempts.items():
+        for index, attempts in sorted(self.attempts.items()):
             if attempts < 3:
                 continue
             success_rate = self.successes.get(index, 0) / attempts
             if success_rate < (1.0 - self.dropout_ratio):
-                silent.append(self._name(index))
+                silent.append(index)
         return silent
+
+    def _describe_silence(self, silent_indices, now):
+        """(chain names all silent, one line per silent chain or servo).
+
+        A chain counts only when EVERY servo on it is silent -- then the
+        likely fault is the shared cable or its header, and saying so beats
+        listing three servos and leaving the reader to spot the pattern.
+        """
+        silent = set(silent_indices)
+        chains, lines, explained = [], [], set()
+        for name, members in self.chains.items():
+            if len(members) > 1 and silent.issuperset(members):
+                chains.append(name)
+                explained.update(members)
+                joints = ", ".join(self._name(i) for i in members)
+                lines.append(f"whole {name} chain ({joints}) -- check that "
+                             f"chain's cable and its header on the board")
+        for index in silent_indices:
+            if index not in explained:
+                lines.append(self.servo_silence(index, now))
+        return chains, lines
+
+    def servo_silence(self, index, now=None):
+        """One line on how long this servo has been quiet."""
+        now = now if now is not None else time.monotonic()
+        misses = self.misses_in_row.get(index, 0)
+        attempts = self.attempts.get(index, 0)
+        ok = self.successes.get(index, 0)
+        seen = self.last_seen.get(index)
+        when = ("never replied" if seen is None
+                else f"last reply {now - seen:.1f}s ago")
+        return (f"{self.label(index)}: {when}, {misses} misses in a row, "
+                f"{ok}/{attempts} reads ok")
+
+    def label(self, index):
+        """'joint (id N)' -- the name for humans, the id for the bus tools."""
+        name = self._name(index)
+        if 0 <= index < len(self.servo_ids):
+            return f"{name} (id {self.servo_ids[index]})"
+        return name
 
     def cooled_below_warn(self):
         """True when every servo has dropped back under the warn threshold.
@@ -232,12 +300,13 @@ class ServoHealthMonitor:
         """One-line status, for the preflight check and periodic logging."""
         if not self.temperatures:
             return "no servo telemetry yet"
-        hottest = max(self.temperatures.values())
+        hottest_index = max(self.temperatures, key=self.temperatures.get)
+        hottest = self.temperatures[hottest_index]
         heaviest = max(self.loads.values()) if self.loads else 0
         responding = len(self.successes)
         line = (f"{responding}/{len(self.attempts) or len(self.servo_ids)} responding, "
-                f"hottest {hottest:.0f}C (limit {self.max_temp_c:.0f}C), "
-                f"peak load {heaviest}")
+                f"hottest {hottest:.0f}C at {self.label(hottest_index)} "
+                f"(limit {self.max_temp_c:.0f}C), peak load {heaviest}")
         over = self.check().over_threshold_s
         if over > 0:
             line += (f", over threshold {over:.0f}s of "

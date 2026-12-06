@@ -65,7 +65,8 @@ class ServoDriver:
 
     def __init__(self, port=params.SERIAL_PORT, baud=params.BAUD_RATE,
                  tx_tail_us=params.BUS_TX_TAIL_US,
-                 servo_ids=None, speed=params.SERVO_SPEED, verbose=True):
+                 servo_ids=None, speed=params.SERVO_SPEED, verbose=True,
+                 runstop=True):
         self.servo_ids = list(servo_ids if servo_ids is not None else params.SERVO_IDS)
         self.joint_names = params.JOINT_NAMES
         self.calib_offsets = params.CALIB_OFFSETS
@@ -73,15 +74,22 @@ class ServoDriver:
         self.speed = speed
         self.verbose = verbose
 
+        # runstop=True: torque only while the button daemon is alive and
+        # says RUN (see qbi_runstop_daemon). False / $QBI_NO_RUNSTOP=1 for
+        # bench work without the daemon.
         self.bus = FeetechQBi(port=port, baud=baud, tx_tail_us=tx_tail_us,
-                              servo_ids=self.servo_ids)
+                              servo_ids=self.servo_ids, runstop=runstop)
         self._is_open = False
 
         # Round-robin read state: polling all 12 servos every tick is too slow
-        # for a 50Hz bus, so we refresh one per tick and serve the rest from
-        # cache -- same strategy the old ROS hardware_node used.
+        # for a 50Hz bus, so each poll refreshes part of the robot and the
+        # rest is served from cache. poll_group() sync-reads one chain (3
+        # servos) per poll; poll_one() is the older one-servo version, kept
+        # for bench scripts.
         self._state_cache = [None] * len(self.servo_ids)
         self._next_read_index = 0
+        self.poll_groups = self._build_poll_groups()
+        self._next_group = 0
 
         # Populated by command(); used by the clamp warning throttle.
         self._last_clamp_warn = 0.0
@@ -90,6 +98,16 @@ class ServoDriver:
         # each joint has to travel. None until the first write or an explicit
         # sync_baseline().
         self._last_steps = None
+
+    def _build_poll_groups(self):
+        """Index groups for poll_group(): params.SERVO_CHAINS when it fits
+        this driver's servos, otherwise consecutive threes."""
+        count = len(self.servo_ids)
+        chains = [list(c) for c in params.SERVO_CHAINS.values()]
+        covered = sorted(i for chain in chains for i in chain)
+        if covered == list(range(count)):
+            return chains
+        return [list(range(i, min(i + 3, count))) for i in range(0, count, 3)]
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -121,6 +139,59 @@ class ServoDriver:
                 self.bus.sync_write_torque(sid, False)
             except Exception as exc:
                 print(f"ServoDriver: failed to relax servo {sid}: {exc}")
+
+    # -- runstop (qbi_runstop_daemon) ------------------------------------------
+
+    @property
+    def _runstop_guard(self):
+        return getattr(self.bus, "runstop_guard", None)
+
+    @property
+    def runstopped(self):
+        """True while the runstop gate is shut: position writes are dropped
+        and the servos have been told torque off."""
+        guard = self._runstop_guard
+        return guard is not None and guard.latched
+
+    @property
+    def runstop_clear(self):
+        """True when the daemon would allow torque again (the gate itself
+        stays shut until resume_after_runstop())."""
+        guard = self._runstop_guard
+        return guard is None or guard.clear_to_resume
+
+    @property
+    def runstop_reason(self):
+        guard = self._runstop_guard
+        return "" if guard is None else guard.reason
+
+    def resume_after_runstop(self, measured_first=True):
+        """Reopen the gate after the daemon said RUN again.
+
+        With measured_first, the servos' MEASURED positions are commanded
+        straight away, so torque engages where the robot lies instead of
+        snapping to a stale goal. If any servo cannot be read the gate is
+        shut again and this returns False -- re-energising blind is worse
+        than staying limp.
+        """
+        guard = self._runstop_guard
+        if guard is None:
+            return True
+        if not guard.resume():
+            return False
+        if measured_first:
+            current = self.measured_degrees()
+            if current is None:
+                guard.latch("resume aborted: not every servo answered")
+                return False
+            self.command(current)
+        return True
+
+    def latch_runstop(self, why):
+        """Shut the gate from the application side (torque off at once)."""
+        guard = self._runstop_guard
+        if guard is not None:
+            guard.latch(why)
 
     def __enter__(self):
         return self.open()
@@ -282,16 +353,46 @@ class ServoDriver:
         # measured_degrees() and friends, which do want last-known-good.
         return index, state
 
-    def read_all_states(self):
-        """Blocking read of every servo. Too slow for the 50Hz loop -- this
-        is for startup checks and diagnostics, not for use inside a gait."""
-        states = []
-        for sid in self.servo_ids:
-            try:
-                states.append(self.bus.read_state(sid))
-            except Exception:
-                states.append(None)
-        self._state_cache = states
+    def poll_group(self):
+        """Refresh one chain's servos in a single sync-read. Call once per
+        telemetry tick; successive calls rotate through self.poll_groups.
+
+        Returns [(index, ServoState or None), ...] -- the FRESH results, None
+        for a servo that did not answer this time (see poll_one() for why the
+        fresh value and not the cache). Never raises: a bus error must not
+        stall the gait, so it comes back as every servo in the group missing.
+        """
+        group = self.poll_groups[self._next_group]
+        self._next_group = (self._next_group + 1) % len(self.poll_groups)
+        try:
+            states = self.bus.read_states([self.servo_ids[i] for i in group])
+        except Exception:
+            states = [None] * len(group)
+        for index, state in zip(group, states):
+            if state is not None:
+                self._state_cache[index] = state
+        return list(zip(group, states))
+
+    def read_all_states(self, retry_missing=True):
+        """Every servo's state: one sync-read of all of them (~12ms at 250k).
+
+        Still too slow for inside the 50Hz loop -- this is for startup,
+        measured_degrees() and diagnostics. With retry_missing, any servo the
+        sync-read missed gets one individual read, so a glitch in the sync
+        transaction is not mistaken for a dead servo.
+        """
+        try:
+            states = self.bus.read_states(self.servo_ids)
+        except Exception:
+            states = [None] * len(self.servo_ids)
+        if retry_missing:
+            for i, state in enumerate(states):
+                if state is None:
+                    try:
+                        states[i] = self.bus.read_state(self.servo_ids[i])
+                    except Exception:
+                        states[i] = None
+        self._state_cache = list(states)
         return states
 
     def cached_states(self):

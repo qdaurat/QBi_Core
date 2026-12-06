@@ -15,6 +15,7 @@ import time
 
 from .protocol_packet_handler import BROADCAST_ID
 from .servo_bus import FeetechQBi
+import qbi_robot_parameters as params
 
 _OPERATING_MODES = {0: "position", 1: "wheel/velocity", 2: "PWM open-loop", 3: "step"}
 
@@ -100,8 +101,8 @@ def _cli_state(driver, args):
 
 def main():
     parser = argparse.ArgumentParser(prog="feetech_cli", description="QBi servo bus diagnostics")
-    parser.add_argument("--port", default="/dev/ttyUSB0")
-    parser.add_argument("--baud", type=int, default=1_000_000)
+    parser.add_argument("--port", default=params.SERIAL_PORT)
+    parser.add_argument("--baud", type=int, default=params.BAUD_RATE)
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("relax", help="Disable torque on all servos")
