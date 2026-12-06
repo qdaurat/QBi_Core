@@ -97,8 +97,9 @@ camera, a gait engine, and the servo bus.
   resistor move needed): left eye **J10 → `i2c-0`** (GPIO0/1, J1 pins
   27/28, `dtoverlay=i2c0-pi5,baudrate=400000`), right eye **J11 → `i2c-3`**
   (GPIO6/7, J1 pins 31/26, `dtoverlay=i2c3-pi5,baudrate=400000`). Header
-  order GND, VCC (3.3 V), SCL, SDA. `qbi_eyes` does not know this yet — see
-  Known issues.
+  order GND, VCC (3.3 V), SCL, SDA. `params.EYES_PANELS` carries each
+  eye's `bus` (2026-12-06); **no panel is fitted on the PHAT yet**, so the
+  per-bus setup and the right eye's `pins` are untested on hardware.
 - **Custom PCB: QBi_PHAT V0** (board rev 11.17, 2026-12-03), a HAT on the
   Pi's 40-pin header. Docs: `QBi_PHAT_bringup_guide.pdf` (step-by-step checks,
   probe points TP1–TP5) and `QBi_PHAT_design_guide.pdf` (every part and its
@@ -524,15 +525,18 @@ idling (blinks + glances) and **0.5%** with a mood change + blink every
   panel, 34 ms on two — right at the 33 ms frame budget, so two panels is
   the limit before blinks start dropping frames. At the default 100 kHz a
   blink frame took ~70 ms per panel (~13 fps on two panels); don't drop the
-  `i2c_arm_baudrate` line. Resting eyes send nothing — the panel holds the
+  `i2c_arm_baudrate` line (on the PHAT the eye buses get 400 kHz from
+  their own `i2c0-pi5`/`i2c3-pi5` overlay lines instead). The two panels
+  are still written one after the other from one thread; now that they are
+  on separate buses, a thread per panel would halve a two-panel blink if it
+  ever drops frames. Resting eyes send nothing — the panel holds the
   image by itself.
 - **Burn-in**: SSD1306s burn in on static white, hence the moderate
   `EYES_CONTRAST`. A sleep mode is the natural next mitigation.
 - **Not done yet.** *Boot service*: `python3 -m qbi_eyes.qbi_eyes` from the
   repo root, `Restart=always`, running as the user (who is now in
-  `dialout`, so `/dev/i2c-1` opens without a login session — before
-  that it only worked through a local session's ACL, and failed over
-  SSH with "Permission denied"). *Behavior hooks*: nothing sends
+  `i2c` group, so `/dev/i2c-0` and `/dev/i2c-3` open without a login
+  session — `dialout` does NOT grant I²C on this image). *Behavior hooks*: nothing sends
   commands yet (natural ones: follow → `look <bearing>`, bark → `angry`,
   search → `look_around`, lost target → `confused`).
 
@@ -687,9 +691,11 @@ deadlines over 400 ticks**.
   current by ~0.643 (0.500 / 0.778) in software when it is used, and
   re-measure that factor at a higher current first -- one bench point is
   not a calibration.
-- **`qbi_eyes` still assumes both panels on I2C bus 1** (`EYES_I2C_BUS = 1`,
-  0x3C and 0x3D). On the PHAT, left = `i2c-0`, right = `i2c-3`, both 0x3C.
-  Needs a per-panel bus before the eyes run on the PHAT.
+- **The eyes are not fitted on the PHAT yet.** `EYES_PANELS` now puts the
+  left eye on `i2c-0` and the right on `i2c-3`, both 0x3C (2026-12-06), and
+  with nothing connected `qbi_eyes` reports both buses and exits 1. When the
+  panels go on: `i2cdetect -y 0` / `-y 3` should show 3c, then run
+  `--test-pattern` and set the right eye's `pins` if it is upside down.
 - **The camera only works with `~/.local/libcamera/env.sh` sourced.** Ubuntu's
   `libcamera0.2` has no PiSP pipeline, so it cannot drive a Pi 5 camera. Nothing
   sources the file automatically yet, so a boot service must. Person detection on
@@ -764,7 +770,7 @@ deadlines over 400 ticks**.
 - **No fall, tip-over or stuck detection** (removed 2026-08-16). A robot
   that goes over keeps trying to walk until a servo overheats. Deliberate —
   don't add it back without being asked.
-- **All twelve hardware-free suites pass** (282 tests, 2026-12-06). The previously noted
+- **All twelve hardware-free suites pass** (285 tests, 2026-12-06). The previously noted
   `test_body_only_changes_sides_with_all_four_feet_down` failure is gone.
   Note it also passes *vacuously* whenever `BODY_SHIFT_Y_MM` is 0, since
   then the body never shifts at all — so a green run of that one only means
@@ -773,7 +779,7 @@ deadlines over 400 ticks**.
 ## Working on this repo
 - Run everything from the repo root.
 - Before any gait/IK/behavior/safety/bus change lands, run the twelve
-  hardware-free suites (282 tests) — all fast, none need a robot, camera, or
+  hardware-free suites (285 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_dev_tests/test_monitor.py`,
   `python3 qbi_dev_tests/test_gait_engine.py`,
