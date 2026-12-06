@@ -84,8 +84,11 @@ def main(argv=None):
 
     panels = _open_panels(args)
     if not panels:
-        print("No eye panel answered. Check the wiring and EYES_PANELS in "
-              "qbi_robot_parameters.py -- or try --ascii.")
+        where = ", ".join(f"{side} i2c-{cfg['bus']} {hex(cfg['address'])}"
+                          for side, cfg in params.EYES_PANELS.items())
+        print(f"No eye panel answered ({where}). Check the J10/J11 wiring, "
+              "`i2cdetect -y <bus>` and EYES_PANELS in qbi_robot_parameters.py "
+              "-- or try --ascii.")
         return 1
 
     signal.signal(signal.SIGTERM, _interrupt)     # systemd stop = Ctrl+C
@@ -153,7 +156,7 @@ def _open_panels(args):
         return {side: TerminalDisplay(side) for side in params.EYES_PANELS}
     panels = {}
     for side, cfg in params.EYES_PANELS.items():
-        panel = SSD1306(params.EYES_I2C_BUS, cfg["address"], cfg["pins"],
+        panel = SSD1306(cfg["bus"], cfg["address"], cfg["pins"],
                         args.contrast)
         if panel.available:
             panels[side] = panel

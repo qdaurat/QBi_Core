@@ -7,7 +7,8 @@ frame is a join and eight slices, no per-pixel loop.
 
 Which way the panel is turned is handled by the chip itself (segment remap
 + COM scan direction), so it costs nothing per frame. Only what changed is
-sent: at the Pi's default 100 kHz I2C a full frame takes ~90 ms.
+sent: at the Pi's default 100 kHz I2C a full frame takes ~90 ms. On the PHAT
+each eye has its own bus (params.EYES_PANELS), opened by number here.
 
 Like every driver here it never raises on construction: check `.available`.
 """
@@ -17,6 +18,7 @@ import os
 
 I2C_SLAVE = 0x0703      # ioctl: the address later reads/writes go to
 CHUNK = 128             # bytes per I2C write, so other bus users get a turn
+                        # (no longer the IMU on the PHAT, but still cheap)
 MERGE_GAP = 6           # changed rows this close go out as one window
 
 # (segment remap, COM scan) per mount, keyed by which side the 4-pin header

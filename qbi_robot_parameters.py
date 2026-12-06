@@ -673,23 +673,27 @@ BARK_MIN_GAP_S = 1.1
 
 # -- eyes (OLED) -----------------------------------------------------------
 
-# Two 0.96" SSD1306 128x64 panels mounted PORTRAIT, on the Pi's I2C bus 1
-# (the same SDA/SCL header pins as the IMU). Keyed by the ROBOT's own
+# Two 0.96" SSD1306 128x64 panels mounted PORTRAIT, keyed by the ROBOT's own
 # left/right eye. A panel that does not answer is skipped, so one eye runs
-# fine on its own.
+# fine on its own (and none at all just prints a hint).
 #
-# Both panels ship at 0x3C, so the second one needs its address resistor
-# moved: on the back of the board, from the "0x78" pads to "0x7A" (those are
-# 8-bit labels; Linux calls them 0x3C / 0x3D).
+# On QBi_PHAT V0 each eye has its OWN I2C bus, so both stay at the factory
+# 0x3C -- no address resistor to move:
+#   left  eye: J10 -> /dev/i2c-0 (GPIO0/1,  dtoverlay=i2c0-pi5,baudrate=400000)
+#   right eye: J11 -> /dev/i2c-3 (GPIO6/7,  dtoverlay=i2c3-pi5,baudrate=400000)
+# Header order on J10/J11: GND, VCC (3.3 V), SCL, SDA. Neither shares a bus
+# with the IMU or the INA226 (bus 1) any more.
+# (Before the PHAT both sat on bus 1 with the IMU, the second moved to 0x3D.)
 #
 # "pins" is which side the module's 4-pin header is on, looking at the robot
 # from the FRONT. The wrong one shows that eye upside down, which is easy to
 # miss on a symmetric eye -- check with:
 #   python3 -m qbi_eyes.qbi_eyes --test-pattern
-EYES_I2C_BUS = 1
+# "left" is confirmed on the left eye (pre-PHAT). The right eye's is NOT
+# confirmed: no panels on the PHAT yet (2026-12-06).
 EYES_PANELS = {
-    "left": {"address": 0x3C, "pins": "left"},
-    "right": {"address": 0x3D, "pins": "left"},
+    "left": {"bus": 0, "address": 0x3C, "pins": "left"},
+    "right": {"bus": 3, "address": 0x3C, "pins": "left"},
 }
 
 # Panel brightness, 0-255. Moderate on purpose: these OLEDs burn in, and the
