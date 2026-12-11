@@ -583,7 +583,7 @@ Hardware-free (run these before landing anything): `test_monitor.py`,
 `test_gait_engine.py`, `test_controller.py`, `test_behaviors.py`,
 `test_bus_direction.py`, `test_ik_math.py`, `test_keyboard_teleop.py`,
 `test_eyes.py`, `test_lidar.py`, `test_sync_read.py`, `test_imu_mounting.py`,
-`test_runstop.py`.
+`test_runstop.py`, `test_factory_id_setup.py`.
 
 Need a robot: `test_uart_bus.py` (bus bring-up and tuning; `--gpio-only`
 and `--echo-only` work with no servos; also flags `,ctsrts` on the uart0
@@ -682,6 +682,14 @@ deadlines over 400 ticks**.
   the route to 1M). (2) The robot's servos were at 1M while params said
   250k; all moved to 250k. `test_rx_bytes.py` labels a reply missing its
   header "GARBAGE" -- read the bytes before believing that.
+  **New servos ship at 1 Mbaud, ID 1**: `qbi_factory_setup/
+  qbi_feetech_id_and_zero_set.py --joint <name>` scans both 250k and 1M by
+  itself. A servo found at 1M gets its ID and 250k written **blind** (no
+  reply checks), then everything is verified at 250k: replies at 1M over the
+  PHAT are not dependable even mid-window (`PortHandler.MARGIN_AT_1M_US`
+  = -7.5: 98/100 pings, 2026-12-10), and a missed check ping once reported
+  a failed ID write that had worked. Run it only on a LOOSE servo: the
+  sweep turns it through its whole range.
   `params.SERVO_CHAINS` is **confirmed** (2026-12-06): one daisy chain per
   leg, 11-12-13 FL, 21-22-23 FR, 31-32-33 RL, 41-42-43 RR.
   `BUS_TX_TAIL_US` and `BUS_READ_TIMEOUT_S` were tuned on V1 / USB.
@@ -770,7 +778,7 @@ deadlines over 400 ticks**.
 - **No fall, tip-over or stuck detection** (removed 2026-08-16). A robot
   that goes over keeps trying to walk until a servo overheats. Deliberate —
   don't add it back without being asked.
-- **All twelve hardware-free suites pass** (285 tests, 2026-12-06). The previously noted
+- **All thirteen hardware-free suites pass** (297 tests, 2026-12-10). The previously noted
   `test_body_only_changes_sides_with_all_four_feet_down` failure is gone.
   Note it also passes *vacuously* whenever `BODY_SHIFT_Y_MM` is 0, since
   then the body never shifts at all — so a green run of that one only means
@@ -778,8 +786,8 @@ deadlines over 400 ticks**.
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK/behavior/safety/bus change lands, run the twelve
-  hardware-free suites (285 tests) — all fast, none need a robot, camera, or
+- Before any gait/IK/behavior/safety/bus change lands, run the thirteen
+  hardware-free suites (297 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_dev_tests/test_monitor.py`,
   `python3 qbi_dev_tests/test_gait_engine.py`,
@@ -792,7 +800,8 @@ deadlines over 400 ticks**.
   `python3 qbi_dev_tests/test_lidar.py`,
   `python3 qbi_dev_tests/test_sync_read.py`,
   `python3 qbi_dev_tests/test_imu_mounting.py`,
-  `python3 qbi_dev_tests/test_runstop.py`.
+  `python3 qbi_dev_tests/test_runstop.py`,
+  `python3 qbi_dev_tests/test_factory_id_setup.py`.
 - `python3 qbi_dev_tests/test_uart_bus.py` brings up and tunes the servo
   bus; `--gpio-only` works with no servos attached.
 - **A new test goes in `qbi_dev_tests/`**, named `test_*.py`, run by path,

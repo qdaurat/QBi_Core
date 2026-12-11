@@ -117,6 +117,16 @@ class PortHandler:
     # value) ate the reply's first 0xFF on every read, so nothing parsed.
     TIMED_RELEASE_MARGIN_US = 10.0
 
+    # The same margin for talking to a servo still at the FACTORY 1 Mbaud
+    # (factory setup only -- the robot's bus is 250k). At 1M the working
+    # window is only -15..0 us (measured 2026-12-05, when the 12 servos were
+    # moved off 1M), so 10 misses every reply. Mid-window: -10 dropped 2 of
+    # ~10 reads on 2026-12-10 while -5 and -12 dropped none. Even here
+    # replies are not dependable -- factory setup writes blind at 1M and
+    # checks at 250k. Set per instance:
+    #   port_handler.TIMED_RELEASE_MARGIN_US = PortHandler.MARGIN_AT_1M_US
+    MARGIN_AT_1M_US = -7.5
+
     def write_bytes(self, data):
         """Send a packet, then hand the bus back to the servos.
 
