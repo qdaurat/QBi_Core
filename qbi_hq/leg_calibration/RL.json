@@ -1,0 +1,48 @@
+{
+  "leg": "RL",
+  "when": "2026-12-11T23:17:21",
+  "joints": {
+    "rl_hip_aa": {
+      "offset": -0.97,
+      "dir": 1,
+      "raw_travel_1": 52.91,
+      "raw_travel_2": -67.76,
+      "errors": [],
+      "warnings": [],
+      "end_1_deg": 52.91,
+      "end_2_deg": -67.76
+    },
+    "rl_hip_fe": {
+      "offset": 91.93,
+      "dir": -1,
+      "raw_travel_1": -46.85,
+      "raw_travel_2": 42.89,
+      "errors": [],
+      "warnings": [
+        "safe range 0..90 reaches past the measured stops -42.9..46.9: the gait can drive this joint into its stop"
+      ],
+      "end_1_deg": 89.82,
+      "end_2_deg": 0.08,
+      "notes": [
+        "zero moved by +43.0 deg from the crouch pose (qbi_zero_from_pose, hip_fe +90 / knee -180)"
+      ]
+    },
+    "rl_knee": {
+      "offset": -90.0,
+      "dir": -1,
+      "raw_travel_1": 52.29,
+      "raw_travel_2": -126.56,
+      "errors": [],
+      "warnings": [
+        "safe range -180..0 reaches past the measured stops -52.3..126.6: the gait can drive this joint into its stop",
+        "the joint's range crosses the servo's 0/4095 seam (raw 192.5 / 13.6 deg): re-seat the horn so the middle sits nearer raw 0"
+      ],
+      "end_1_deg": -180.0,
+      "end_2_deg": -1.15,
+      "notes": [
+        "zero moved by -127.7 deg from the crouch pose (qbi_zero_from_pose, hip_fe +90 / knee -180)",
+        "servo Homing_Offset +1166 steps (rollover moved out of the knee's travel); offset shifted to keep every angle the same"
+      ]
+    }
+  }
+}

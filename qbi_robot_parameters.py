@@ -66,8 +66,8 @@ JOINT_TYPES = ["hip_aa", "hip_fe", "knee"]
 # EEPROM: a servo whose Phase disagrees moves direction into a second,
 # invisible place, and a homing run will silently fold the difference into
 # CALIB_OFFSETS instead of failing.
-CALIB_OFFSETS = [-4.64, 8.88, -86.26, -4.85, 6.42, 82.4, 7.75, 2.55, -97.51, 3.98, -1.54, 95.8]
-MOTOR_DIRS = [-1, -1, -1, -1, 1, 1, -1, -1, -1, -1, 1, 1]
+CALIB_OFFSETS = [10.55, 100.37, -90.0, -6.24, -81.83, 9.05, -0.97, 91.93, -90.0, 6.33, -102.22, 5.01]
+MOTOR_DIRS = [-1, -1, -1, -1, 1, 1, 1, -1, -1, 1, 1, 1]
 
 # Direction pin for the half-duplex buffer: HIGH = Pi drives the bus,
 # LOW = high-Z so a servo can reply. GPIO17 (J1 pin 11, BUS_DIR on QBi_PHAT V0;

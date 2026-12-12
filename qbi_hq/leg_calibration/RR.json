@@ -1,0 +1,46 @@
+{
+  "leg": "RR",
+  "when": "2026-12-11T23:52:14",
+  "joints": {
+    "rr_hip_aa": {
+      "offset": 6.33,
+      "dir": 1,
+      "raw_travel_1": -38.32,
+      "raw_travel_2": 80.86,
+      "errors": [],
+      "warnings": [],
+      "end_1_deg": -38.32,
+      "end_2_deg": 80.86
+    },
+    "rr_hip_fe": {
+      "offset": -102.22,
+      "dir": 1,
+      "raw_travel_1": 38.14,
+      "raw_travel_2": -52.56,
+      "errors": [],
+      "warnings": [
+        "safe range 0..90 reaches past the measured stops -52.6..38.1: the gait can drive this joint into its stop"
+      ],
+      "end_1_deg": 90.61,
+      "end_2_deg": -0.09,
+      "notes": [
+        "zero moved by +52.5 deg from the crouch pose (qbi_zero_from_pose, hip_fe +90 / knee -180)"
+      ]
+    },
+    "rr_knee": {
+      "offset": 5.01,
+      "dir": 1,
+      "raw_travel_1": -73.48,
+      "raw_travel_2": 107.14,
+      "errors": [],
+      "warnings": [
+        "safe range -180..0 reaches past the measured stops -73.5..107.1: the gait can drive this joint into its stop"
+      ],
+      "end_1_deg": -180.09,
+      "end_2_deg": 0.53,
+      "notes": [
+        "zero moved by -106.6 deg from the crouch pose (qbi_zero_from_pose, hip_fe +90 / knee -180)"
+      ]
+    }
+  }
+}

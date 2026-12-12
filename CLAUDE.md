@@ -191,6 +191,7 @@ QBi_Core/
 ├── qbi_eyes/           animated OLED eyes; one process owns both panels
 ├── qbi_runstop_daemon/ PHAT button: runstop, clean shutdown, LED (boot service)
 ├── qbi_factory_setup/  one-off servo ID assignment / homing / camera calibration
+├── qbi_hq/             leg calibration, one-joint jog, browser leg poser
 ├── qbi_dev_tests/      ALL tests and bench probes — nothing else holds tests
 ├── sounds/             dog-bark.mp3 (used) + spares
 └── yolov8n.pt          stock YOLOv8-nano weights, committed
@@ -578,12 +579,96 @@ daemon, `qbi_runstop.py` (systemd `qbi-runstop`, SCHED_FIFO), owns GPIO22
   config.txt (the kernel then keeps the 5 Hz blink going through shutdown);
   without it the daemon toggles GPIO23 from a thread.
 
+### `qbi_hq` — one-leg joint calibration
+- `qbi_leg_calibration.py` (all legs FL, FR, RL, RR in turn; `--leg FL`,
+  `--legs RL RR`, `--joints knee`, `--dry-run`) — torque off; per joint you hand-move it FIRST END -> MIDDLE (the IK zero:
+  hip link horizontal / thigh straight down / leg straight) -> SECOND END.
+  It reads the servo continuously and unwraps the motion, so it solves
+  **`MOTOR_DIRS` as well as `CALIB_OFFSETS`** (the knee's ~180 deg fold
+  included, which two-pose homing cannot) -- the route after a servo swap
+  that flipped polarity. Each end's logical sign comes from ik_solver's
+  convention (hip_aa's flips on the right legs). Reports the measured
+  stops, warns if the safe range reaches past them or the range crosses
+  the servo's 0/4095 seam, saves `qbi_hq/leg_calibration/<LEG>.json`, and
+  writes only that leg's entries into params after a y/N, right after
+  each leg (stopping half-way keeps the legs done). A silent servo or a
+  failed joint offers retry / redo / skip.
+  First run on the robot 2026-12-11: every hip_fe and knee came out
+  with zero at MID-TRAVEL (hip_fe ~-43..+50, knee ~180 deg split about
+  0), i.e. the MIDDLE was taken halfway rather than at the IK zero, and
+  FL/RL knees cross the seam. Fine for jogging; wrong for the IK/gait.
+  Both fixed the same day: zeros by `qbi_zero_from_pose`, the seam by the
+  knee servos' own `Homing_Offset` (see Known issues).
+- `qbi_jog_joint.py [--legs FL] [--margin 5]` — live full-screen table
+  (curses) of the joints: position READ from the servo, target, jog range,
+  measured stops. Up/down picks a joint, left/right moves it by the step
+  (1/2/5/0 = 1/2/5/10 deg), `g` types an exact angle, `z` goes to 0, `r`
+  resumes after the runstop, `q` asks then quits (the robot drops). Range =
+  the stops in those JSON records minus `--margin` (default 5 deg, keeps
+  joints off the hardstops) and never across the servo seam; no record, or
+  one from a different calibration than params, falls back to the per-type
+  safe range. Arrows stop AT the limit; a typed angle outside is REFUSED.
+  Keys pressed during a move are dropped, so a held arrow never queues
+  moves. Writes raw steps itself (`ServoDriver.command()`'s per-type clamp
+  can disagree with the measured stops). Servos that don't answer, and legs
+  not in `--legs`, are never written (a position write turns torque on), so
+  they stay limp. Logic is `JogSession` (tested by `test_jog_joint.py`).
+  **Rules shared with the poser** (`JogSession.joint_state` / `goal_allowed`):
+  readings are taken across the servo's 0/4095 rollover onto the measured
+  side (FL/RL knees fully folded read -180, not +180); a joint whose
+  position is past the rollover CANNOT be moved by the motor (any command
+  turns it the long way, into the stop) -- it says "torque off, then unfold
+  it by hand about N deg"; a joint resting in the margin next to a stop
+  (e.g. hip_fe at 90 in the crouch) may move, but only toward the middle.
+
+- `qbi_leg_poser.py [--hardware] [--legs FL] [--port 8083]` — browser page
+  (stdlib HTTP, `http://<pi>:8083`): plan a leg pose, then EXECUTE. Nothing
+  moves while planning. Side + rear views draw the leg now (grey) and
+  planned (blue); drag the foot (IK) or click a preset, or edit / nudge
+  joints; a plan with any joint out of range can't be executed. EXECUTE
+  moves the leg's three joints together (eased, all arrive at once), then
+  reads them back (OK within 3 deg). RELAX ALL = torque off; the next move
+  starts from where the joints lie. Saved poses: `qbi_hq/poses.json`.
+  **Simulated bus unless `--hardware`.** Backend `pose_session.py` (all the
+  math; the page only draws its answers; `leg_points()` is the FK, pinned as
+  the inverse of `solve_leg_ik`), page `leg_poser.html`. Shares limits,
+  powered-joint rules and step writes with `qbi_jog_joint` (`JogSession`).
+  **Foot mode (drag + presets) switches on per leg only when its records put
+  zero at the IK zero**: knee upper stop <= 15 deg and hip_fe upper stop >=
+  60 deg; otherwise joints-only, with the reason on the page (the 2026-12-11
+  halfway-zero records fail both). No login: anyone reaching the port can
+  move the leg. Tested by `test_leg_poser.py`. EXECUTE is greyed out
+  until the plan can really run: every joint the plan MOVES is checked
+  from where it is now (rollover, beyond stops, margin) as well as where
+  it is going, each joint's row says what's wrong, and a joint the plan
+  leaves alone never blocks (and is never rewritten). After RELAX ALL the
+  page follows the leg as it is moved by hand.
+  **Several legs at once**: each leg keeps its own plan when you switch
+  tabs (a dot on the tab), "apply presets to every powered leg" plans a
+  preset on all of them, and EXECUTE moves every leg with a change in ONE
+  eased move (`PoseSession.execute_many`, `/api/execute` with `plans`);
+  one blocked leg blocks the lot. More legs = more current at once.
+
+- `qbi_zero_from_pose.py [--dry-run] [--legs FL]` — fixes the hip_fe and
+  knee ZEROS from one recognisable pose, the full crouch: every thigh
+  horizontal pointing back (hip_fe **+90**) and every knee folded flat
+  (knee **-180**). Reads the servos (never writes them), moves only the
+  offset so the pose reads +90 / -180, and shifts the recorded stops by the
+  same amount; direction and range are kept. hip_aa untouched (the folded
+  leg lies along its axis). Warns if a joint is > 10 deg from the stop the
+  pose implies, or the other stop isn't near 0. Why: the 2026-12-11
+  calibration got range and direction right but took zero halfway. A
+  preview from the crouch readings that day put every knee's open stop at
+  -1.1..+0.8 deg (the straight leg, unforced) and every hip_fe forward stop
+  at +3..+10 deg (just behind vertical). **Applied on the robot
+  2026-12-11** for all four legs (RR after its motor swap and recalibration).
+
 ### `qbi_dev_tests` — every test and bench probe
 Hardware-free (run these before landing anything): `test_monitor.py`,
 `test_gait_engine.py`, `test_controller.py`, `test_behaviors.py`,
 `test_bus_direction.py`, `test_ik_math.py`, `test_keyboard_teleop.py`,
 `test_eyes.py`, `test_lidar.py`, `test_sync_read.py`, `test_imu_mounting.py`,
-`test_runstop.py`, `test_factory_id_setup.py`.
+`test_runstop.py`, `test_factory_id_setup.py`, `test_leg_calibration.py`, `test_jog_joint.py`, `test_leg_poser.py`, `test_zero_from_pose.py`.
 
 Need a robot: `test_uart_bus.py` (bus bring-up and tuning; `--gpio-only`
 and `--echo-only` work with no servos; also flags `,ctsrts` on the uart0
@@ -718,9 +803,19 @@ deadlines over 400 ticks**.
 - **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°
   horizontal from the 102° diagonal spec). Run `qbi_factory_setup.qbi_calibrate_camera` before
   trusting anything metric.
-- **All four legs have now been homed** -- `CALIB_OFFSETS` and `MOTOR_DIRS`
-  in `qbi_robot_parameters.py` hold solved values for all 12 joints (no
-  longer the inherited zeros). Re-run
+- **Current calibration (2026-12-11)** came from `qbi_hq/qbi_leg_calibration.py`
+  (range + direction, all legs; RR after its motor was replaced) and
+  `qbi_hq/qbi_zero_from_pose.py` (hip_fe / knee zeros from the full crouch:
+  +90 / -180). It replaced the homing script's values, which had every
+  hip_fe zero ~90 deg off, knee zeros 70-110 deg off, and RL hip_aa
+  counting backward. Records: `qbi_hq/leg_calibration/<LEG>.json`.
+  **FL and RL knee servos (ids 13, 33) carry a non-zero `Homing_Offset`**
+  (1096 and 1166 steps, in their EEPROM, 2026-12-11): it moves the servo's
+  0/4095 rollover out of the knee's travel, which otherwise sat inside the
+  full fold, so a folded knee could not be driven out. Their
+  `CALIB_OFFSETS` (-90.0) already include it. Nothing in the repo writes
+  that register; **a replacement servo arrives at 0**, so recalibrate that
+  knee after a swap. The older homing route:
   `qbi_factory_setup/qbi_homing_procedure.py --legs <LEG>` after any servo
   or horn swap. That script solves **calib_offset
   only** — `MOTOR_DIRS` is taken as known and never written, because a
@@ -778,7 +873,7 @@ deadlines over 400 ticks**.
 - **No fall, tip-over or stuck detection** (removed 2026-08-16). A robot
   that goes over keeps trying to walk until a servo overheats. Deliberate —
   don't add it back without being asked.
-- **All thirteen hardware-free suites pass** (297 tests, 2026-12-10). The previously noted
+- **All seventeen hardware-free suites pass** (341 tests, 2026-12-11). The previously noted
   `test_body_only_changes_sides_with_all_four_feet_down` failure is gone.
   Note it also passes *vacuously* whenever `BODY_SHIFT_Y_MM` is 0, since
   then the body never shifts at all — so a green run of that one only means
@@ -786,8 +881,8 @@ deadlines over 400 ticks**.
 
 ## Working on this repo
 - Run everything from the repo root.
-- Before any gait/IK/behavior/safety/bus change lands, run the thirteen
-  hardware-free suites (297 tests) — all fast, none need a robot, camera, or
+- Before any gait/IK/behavior/safety/bus change lands, run the seventeen
+  hardware-free suites (341 tests) — all fast, none need a robot, camera, or
   IMU:
   `python3 qbi_dev_tests/test_monitor.py`,
   `python3 qbi_dev_tests/test_gait_engine.py`,
@@ -801,7 +896,11 @@ deadlines over 400 ticks**.
   `python3 qbi_dev_tests/test_sync_read.py`,
   `python3 qbi_dev_tests/test_imu_mounting.py`,
   `python3 qbi_dev_tests/test_runstop.py`,
-  `python3 qbi_dev_tests/test_factory_id_setup.py`.
+  `python3 qbi_dev_tests/test_factory_id_setup.py`,
+  `python3 qbi_dev_tests/test_leg_calibration.py`,
+  `python3 qbi_dev_tests/test_jog_joint.py`,
+  `python3 qbi_dev_tests/test_leg_poser.py`,
+  `python3 qbi_dev_tests/test_zero_from_pose.py`.
 - `python3 qbi_dev_tests/test_uart_bus.py` brings up and tunes the servo
   bus; `--gpio-only` works with no servos attached.
 - **A new test goes in `qbi_dev_tests/`**, named `test_*.py`, run by path,
