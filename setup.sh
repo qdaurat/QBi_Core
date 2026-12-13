@@ -265,7 +265,7 @@ check() {
     else todo "$s not installed (./setup.sh services)"; fi
   done
   local unit; unit=$(systemctl cat qbi-runstop 2>/dev/null || true)
-  if [[ "$unit" == *"dev-gpiochip4.device"* ]]; then
+  if grep -qE '^(After|Wants)=.*dev-gpiochip4\.device' <<<"$unit"; then
     todo "qbi-runstop waits 90 s at boot on dev-gpiochip4.device: re-run ./setup.sh services"; fi
 }
 
