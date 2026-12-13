@@ -29,6 +29,9 @@ from pathlib import Path
 
 from qbi.behavior.controller import RobotController
 from qbi.behavior.follow import FollowingPerson, MAX_BEARING_AGE_S
+from qbi.behavior.gait_options import add_gait_options, tune_gait
+from qbi.hardware.gait import GaitEngine
+from qbi import params
 
 LIBCAMERA_ENV = Path.home() / ".local" / "libcamera" / "env.sh"
 
@@ -186,12 +189,21 @@ def build_parser():
     p.add_argument("--duration", type=float, default=None, metavar="SEC")
     p.add_argument("--no-safety", action="store_true",
                    help="disable the safety monitor (not recommended)")
+    p.add_argument("--stand-height", type=float, default=params.STAND_HEIGHT_MM,
+                   metavar="MM", help=f"body height while walking "
+                   f"(default {params.STAND_HEIGHT_MM:g})")
+    add_gait_options(p)
     p.add_argument("--quiet", action="store_true")
     return p
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    try:                                       # refuse bad gait settings up front
+        tune_gait(GaitEngine(), args, check=False)
+    except ValueError as exc:
+        print(f"Bad gait setting: {exc}")
+        return 2
 
     from qbi.vision.process import VisionProcess
     from qbi.eyes.command_link import EyesClient, start_eyes, stop_eyes
@@ -242,7 +254,9 @@ def main(argv=None):
                     return 2
 
         controller = RobotController(driver=driver, monitor=monitor,
+                                     stand_height=args.stand_height,
                                      verbose=False)
+        tune_gait(controller.gait, args)
         behavior = FindFollowBark(controller, vision, eyes=eyes,
                                   search_turn=args.search_turn,
                                   target_closeness=args.closeness,

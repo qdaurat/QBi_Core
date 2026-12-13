@@ -123,3 +123,44 @@ def test_a_fresh_press_does_not_inherit_the_repeat_timeout():
     handler._note_key("a", time.monotonic())
     assert handler._repeating is False
     assert handler._held == "a"
+
+
+# -- gait tuning options ---------------------------------------------------------
+
+def _tuning(*argv):
+    from qbi.apps.walk_keyboard import build_parser
+    return build_parser().parse_args(list(argv))
+
+
+def test_tuning_options_reach_the_gait():
+    from qbi.behavior.gait_options import tune_gait
+    from qbi.hardware.gait import GaitEngine
+    gait = GaitEngine(gait="trot")
+    tune_gait(gait, _tuning("--stride-mm", "40", "--step-height-mm", "12",
+                            "--freq", "1.2", "--duty", "0.55"), check=False)
+    assert (gait.max_stride_mm, gait.max_step_height_mm) == (40, 12)
+    assert (gait.frequency, gait.duty) == (1.2, 0.55)
+
+
+def test_defaults_leave_the_gait_as_params_say():
+    from qbi.behavior.gait_options import tune_gait
+    from qbi.hardware.gait import GaitEngine
+    gait = GaitEngine(gait="trot")
+    before = (gait.max_stride_mm, gait.max_step_height_mm, gait.frequency, gait.duty)
+    tune_gait(gait, _tuning(), check=False)
+    assert (gait.max_stride_mm, gait.max_step_height_mm, gait.frequency, gait.duty) == before
+
+
+def test_a_duty_that_lifts_too_many_feet_is_refused():
+    import pytest
+    from qbi.behavior.gait_options import tune_gait
+    from qbi.hardware.gait import GaitEngine
+    with pytest.raises(ValueError):
+        tune_gait(GaitEngine(gait="trot"), _tuning("--duty", "0.3"), check=False)
+
+
+def test_reach_check_flags_a_stride_past_the_joint_limits():
+    from qbi.behavior.gait_options import reach_margin
+    assert reach_margin(_tuning(), ticks=150)[0] > 0
+    margin, where = reach_margin(_tuning("--stride-mm", "80"), ticks=150)
+    assert margin < 0 and "hip_fe" in where

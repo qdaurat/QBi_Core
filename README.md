@@ -52,6 +52,29 @@ Eyes:
     python3 -m qbi.apps.eyes --angry     # change mood (service runs the eyes)
     python3 -m qbi.apps.eyes_gui         # buttons in the browser, :8084
 
+## Tuning the gait
+
+Try settings with keyboard walking; nothing is saved:
+
+    python3 -m qbi.apps.walk_keyboard --hardware --stand --stand-height 160 --stride-mm 45
+
+At start it prints the gait, the speed at full stride, and how close a full
+command gets any joint to its limit (`!!` = past it: shorten the stride or
+lower the body).
+
+| option | default | does |
+|---|---|---|
+| `--stand-height MM` | 170 | body height; lower = more leg reach, less tipping |
+| `--stride-mm MM` | 35 | step length; speed = stride x freq |
+| `--freq HZ` | 1.0 (trot) | steps per second |
+| `--duty F` | 0.5 (trot) | time each foot is down; 0.55 = all four down briefly each step, steadier |
+| `--step-height-mm MM` | 15 | foot lift |
+| `--gait walk` | trot | slow 4-beat crawl, never tips |
+
+The demo takes the same options. When a setting works, put it in
+`qbi/params.py` (`STAND_HEIGHT_MM`, `MAX_STRIDE_MM`, `TROT_FREQ`,
+`TROT_DUTY`, `MAX_STEP_HEIGHT_MM`).
+
 ## Calibration (after swapping a servo)
 
     python3 -m qbi.calibration.leg_calibration --leg FL

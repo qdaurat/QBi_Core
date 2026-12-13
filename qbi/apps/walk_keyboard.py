@@ -50,6 +50,8 @@ import tty
 
 from qbi import params
 from qbi.behavior.controller import RobotController
+from qbi.behavior.gait_options import add_gait_options, tune_gait
+from qbi.hardware.gait import GaitEngine
 
 # Movement key -> (stick axis, value, implies l2). Values are STICK values
 # (+1 up / right); RobotController owns every stick -> body-axis sign.
@@ -265,6 +267,7 @@ def build_parser():
                    help=f"walk = 4-beat crawl, three feet always down. "
                         f"trot = diagonal pairs, only two feet down, so it "
                         f"rocks. Default {params.GAIT}")
+    add_gait_options(p)
     p.add_argument("--march-in-place", dest="march_in_place",
                    action="store_true", default=params.MARCH_IN_PLACE,
                    help="keep the legs cycling with nothing commanded (a "
@@ -305,6 +308,11 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    try:                                       # refuse bad gait settings up front
+        tune_gait(GaitEngine(gait=args.gait), args, check=False)
+    except ValueError as exc:
+        print(f"Bad gait setting: {exc}")
+        return 2
     pad = KeyboardHandler(verbose=not args.quiet, tap_grace=args.tap_grace,
                           key_timeout=args.key_timeout)
     try:
@@ -375,6 +383,7 @@ def _run(args, pad):
                                  march_in_place=args.march_in_place,
                                  voice=voice,
                                  verbose=not args.quiet)
+    tune_gait(controller.gait, args)        # validated before the bus opened
     controller.manual_stride = args.stride
     controller.manual_turn = args.turn
     controller.manual_strafe = args.strafe
