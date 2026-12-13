@@ -1,25 +1,19 @@
-#!/usr/bin/env python3
-"""qbi_jog_joint's session logic against a fake driver. No bus, no servo.
+"""qbi.calibration.jog's session logic against a fake driver. No bus, no servo.
 
-    python3 qbi_dev_tests/test_jog_joint.py
-
-What is pinned: only joints that answered AND are in --legs are ever
-written (a position write turns torque on); a typed angle outside the range
-is refused with nothing written; an arrow stops AT the limit and a further
-press does not move; limits sit --margin inside the measured stops and never
-cross the servo's 0/4095 seam; a stale record falls back to the safe range;
-nothing moves while the runstop is on, and resume re-energises where the
-joints lie; a reading past the servo rollover is shown on the measured side
-(-180, not +180) and that joint cannot be moved except by hand; a joint
-resting on its stop moves only toward the middle.
+Pinned: only joints that answered AND are in --legs are ever written (a
+position write turns torque on); a typed angle outside the range is refused
+with nothing written; an arrow stops AT the limit; limits sit --margin inside
+the measured stops and never cross the servo's 0/4095 rollover; a stale
+record falls back to the safe range; nothing moves during a runstop, and
+resume re-energises where the joints lie; a reading past the rollover is
+shown on the measured side (-180, not +180) and that joint can only be moved
+by hand; a joint resting on its stop moves only toward the middle.
 """
 
 import json
-import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-
 
 import qbi.calibration.jog as jog
 from qbi import params
@@ -118,7 +112,7 @@ def test_limits_are_margin_inside_the_stops():
     assert lim["stops"] == (-40.0, 50.0)
 
 
-def test_limits_never_cross_the_seam():
+def test_limits_never_cross_the_rollover():
     for i in range(12):
         lim = jog.load_limits(0.0, records_dir=tempfile.mkdtemp())[i]
         for a in (lim["lo"], lim["hi"]):
@@ -157,13 +151,13 @@ def test_select_cycles_only_active_joints():
 
 
 class _FLKneeAsOnTheRobot:
-    """FL knee as calibrated on 2026-12-11: offset 6.33, dir -1, stops
-    -180.2 / 0.7 -- its full fold sits past the servo's rollover."""
+    """FL knee with offset 6.33, dir -1, stops -180.2 / 0.7: its full fold
+    sits past the servo's rollover."""
 
     def __enter__(self):
         self.saved = (list(params.CALIB_OFFSETS), list(params.MOTOR_DIRS))
         self.knee_straight = params.KNEE_STRAIGHT_DEG
-        params.KNEE_STRAIGHT_DEG = 0.0     # that day's numbers had no knee correction
+        params.KNEE_STRAIGHT_DEG = 0.0     # these numbers have no knee correction
         params.CALIB_OFFSETS[FL_KNEE], params.MOTOR_DIRS[FL_KNEE] = 6.33, -1
         params.CALIB_OFFSETS[FL_HIP_FE], params.MOTOR_DIRS[FL_HIP_FE] = 100.37, -1
         return self

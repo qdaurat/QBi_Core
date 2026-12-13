@@ -1,17 +1,12 @@
 """Servo telemetry to CSV: one row per servo sample, failed reads included.
 
-Written by the controller (`--servo-log PATH`) and by qbi_servo_status
-(`--log PATH`), with the same columns, so a log from a walk and a log from
-the bench read the same way.
+Written by the controller's `--servo-log PATH`, to answer "what was that
+servo doing just before it dropped / overheated / stalled?". A failed read
+is a row with `ok=0` and empty telemetry, so a dropout shows as a run of
+empty rows and a stall as `error_deg` growing while `load` pins.
 
-What it is for: after a run, answering "what was that servo doing just
-before it dropped / overheated / stalled?". Every poll attempt is a row --
-a failed read is `ok=0` with the telemetry columns empty -- so a dropout
-shows up as a run of empty rows for one servo, its temperature climb as a
-column you can plot, and a stall as `error_deg` growing while `load` pins.
-
-Cheap enough for the 50Hz loop: rows go into Python's file buffer and are
-flushed at most once a second, so the loop never waits on the SD card.
+Rows go into Python's file buffer and are flushed at most once a second, so
+the 50 Hz loop never waits on the SD card.
 """
 
 import csv
@@ -20,12 +15,12 @@ import time
 COLUMNS = [
     "t_s",            # seconds since the log was opened (monotonic)
     "wall_time",      # time.time(), to line the log up with anything else
-    "tick",           # controller tick, or poll number for the status tool
+    "tick",           # controller tick
     "index",          # joint index into params.JOINT_NAMES
     "joint",
     "id",             # bus id
     "ok",             # 1 = the servo answered this poll, 0 = it did not
-    "commanded_deg",  # last commanded angle for this joint (controller only)
+    "commanded_deg",  # last commanded angle for this joint
     "measured_deg",   # Present_Position in logical degrees
     "error_deg",      # commanded - measured
     "position_steps",

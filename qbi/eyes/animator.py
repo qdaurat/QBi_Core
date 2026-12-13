@@ -1,10 +1,9 @@
 """EyeAnimator: turns moods, gestures and gaze into frames on 1-2 panels.
 
-Every change is a tween from wherever the eyes are NOW to the new target,
-eased, over a set time -- so a slow I2C bus costs frames, never speed, and a
-new command can interrupt anything without a jump. Nothing is drawn while
-nothing moves, and step() says how long the caller may sleep, so resting
-eyes cost ~0 CPU.
+Every change is an eased, time-based tween from wherever the eyes are NOW to
+the new target, so a slow I2C bus costs frames, never speed, and a new
+command can interrupt anything without a jump. Resting eyes draw nothing:
+step() returns how long the caller may sleep.
 
 What the eyes show = the mood, plus a gaze offset (idle glances or `look`),
 plus the current gesture keyframe on top.
@@ -22,6 +21,7 @@ from qbi.eyes.renderer import render
 MOOD_S = 0.35       # time to change mood
 GLANCE_S = 0.07     # an eye flick (a human saccade is ~50 ms)
 SETTLE_S = 0.15     # back to the mood when a gesture forgot to end on {}
+CLOSE_S = 0.25      # eyes shutting on shutdown()
 MAX_SLEEP_S = 1.0
 
 
@@ -49,17 +49,18 @@ class EyeAnimator:
         self._keys = list(GESTURES[name])
         self._next_key(self.clock())
 
-    def look(self, x, y, seconds=GLANCE_S):
+    def look(self, x, y):
         """Aim both eyes, -1..1 (+x = robot's left, +y = up). Pauses the idle
         glances for a while, so a behavior's aim isn't wandered away from."""
         if self.life:
             self.life.hold(self.clock())
-        self.glance(x, y, seconds)
+        self.glance(x, y)
 
-    def glance(self, x, y, seconds=GLANCE_S):
+    def glance(self, x, y):
+        """Aim both eyes without pausing idle life (IdleLife's own glances)."""
         if finite(x, y):
             self._look = (clamp(x), clamp(y))
-            self._retarget(seconds)
+            self._retarget(GLANCE_S)
 
     def command(self, line):
         """A mood, a gesture, `look X Y` or `center`. Returns False (and
@@ -132,11 +133,11 @@ class EyeAnimator:
                 if not self.command(line):
                     print(f"eyes: ignored {line!r}")
 
-    def shutdown(self, seconds=0.25):
+    def shutdown(self):
         """Close the eyes, then switch the panels off."""
         self._keys, self._overrides = [], {"open": 0.0}
         self._key_end = float("inf")      # nothing else may start now
-        self._retarget(seconds)
+        self._retarget(CLOSE_S)
         while True:
             pause = self.step()
             if not self._dirty:

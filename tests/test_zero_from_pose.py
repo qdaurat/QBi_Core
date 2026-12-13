@@ -1,29 +1,24 @@
-#!/usr/bin/env python3
-"""qbi_zero_from_pose's math. No bus, no servo.
+"""qbi.calibration.zero_from_pose's math. No bus, no servo.
 
-    python3 qbi_dev_tests/test_zero_from_pose.py
+Pinned: after the new offset the reference pose reads exactly the reference
+angle (through the drivers' conversion), for both motor directions and across
+the servo's 0/4095 rollover; a reading 360 off is unwrapped against the
+recorded stops; the stops move by the same shift, keeping range and
+direction; a pose far from the expected stop is warned about; and real crouch
+readings put every knee's other stop within 2 deg of 0.
 
-What is pinned: after the new offset, the reference pose reads exactly the
-reference angle (through the same conversion the drivers use), for both
-motor directions and across the servo's 0/4095 seam; a reading 360 off
-(seen across the seam) is unwrapped against the recorded stops; the stops
-move by the same shift, so the range and direction are kept; a pose far from
-the expected stop, or another stop nowhere near 0, is warned about; and the
-2026-12-11 crouch readings put every knee's other stop within 2 deg of 0.
+All tests run with KNEE_STRAIGHT_DEG = 0, which these numbers assume.
 """
-
-import sys
-from pathlib import Path
-
 
 from qbi import params
 from qbi.calibration import zero_from_pose as z
+from qbi.calibration.jog import wrap180
 
 STEPS_PER_DEG = 4096.0 / 360.0
 
 
 def steps_for(raw):
-    return int(round(2048 + z.wrap180(raw) * STEPS_PER_DEG)) % 4096
+    return int(round(2048 + wrap180(raw) * STEPS_PER_DEG)) % 4096
 
 
 def reads(index, steps, offset):
@@ -46,7 +41,7 @@ def test_reference_pose_reads_the_reference_after_the_new_offset():
         for raw in (-170.0, -20.0, 0.0, 95.0, 175.0):
             steps = steps_for(raw)
             r = z.solve(i, steps, None, ref)
-            got = z.wrap180(reads(i, steps, r["new_offset"]) - ref)
+            got = wrap180(reads(i, steps, r["new_offset"]) - ref)
             assert abs(got) < 0.1, (name, raw, got)
 
 
@@ -79,8 +74,8 @@ def test_wrong_pose_is_warned():
     assert r["warnings"], r
 
 
-def test_the_2026_12_11_crouch_puts_every_straight_knee_at_zero():
-    # Records and readings as they were on the robot (offsets/dirs then).
+def test_robot_crouch_readings_put_every_straight_knee_at_zero():
+    # Records and crouch readings taken on the robot, with the offsets/dirs of the time.
     robot = {  # name: (offset, dir, end_1, end_2, raw steps in the crouch)
         "fl_knee": (88.33, -1, -98.17, 82.71, 73),
         "fr_knee": (-94.04, 1, -76.99, 103.01, 103),
@@ -103,7 +98,7 @@ def test_the_2026_12_11_crouch_puts_every_straight_knee_at_zero():
 def _no_knee_correction(fn):
     def run():
         saved = params.KNEE_STRAIGHT_DEG
-        params.KNEE_STRAIGHT_DEG = 0.0    # these numbers predate the knee correction
+        params.KNEE_STRAIGHT_DEG = 0.0
         try:
             fn()
         finally:

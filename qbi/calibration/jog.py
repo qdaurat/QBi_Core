@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Jog the robot's joints one at a time, on a live full-screen table.
+"""Jog the robot's joints one at a time on a live full-screen table.
 
-    python3 qbi.calibration/qbi_jog_joint.py --legs FL       # power only the FL leg
-    python3 qbi.calibration/qbi_jog_joint.py                 # every leg that answers
-    python3 qbi.calibration/qbi_jog_joint.py --margin 8      # stay 8 deg off the stops
+    python3 -m qbi.calibration.jog --legs FL       # power only the FL leg
+    python3 -m qbi.calibration.jog                 # every leg that answers
+    python3 -m qbi.calibration.jog --margin 8      # stay 8 deg off the stops
 
 HOLD THE ROBOT OFF THE GROUND. Quitting relaxes every servo -- it drops.
 
-The screen (every key is also listed at its bottom):
+Keys (also listed at the bottom of the screen):
 
     up / down       pick the joint                       (also k / j)
     left / right    move it by the step, - / +           (also h / l)
@@ -17,23 +17,30 @@ The screen (every key is also listed at its bottom):
     r               resume after the runstop button was released
     q               quit (asks first: the robot drops)
 
-Each row shows the joint's position READ from the servo, the target it was
-sent, the range it may go, and the mechanical stops the calibration measured.
+Each row shows the position READ from the servo, the target sent, the range
+the joint may go and the measured stops.
 
-Limits, per joint: the stops in qbi.calibration/leg_calibration/<LEG>.json, each pulled
-in by --margin (default 5 deg) so a joint is never pushed into a hardstop,
-and cut so the servo never crosses its 0/4095 seam (it would turn the long
-way round, through the stops). A joint with no record, or one recorded under
-a different calibration than params holds, falls back to the per-type
-params.SAFE_RANGE_DEG_BY_JOINT_TYPE.
-    Arrows stop AT the limit. A typed angle outside it is REFUSED: nothing moves.
-    Holding an arrow does not queue moves: keys pressed during a move are
-    dropped, so letting go stops the joint.
+This module also owns the angle conventions every calibration tool shares:
+
+    logical = (raw - CALIB_OFFSET) * MOTOR_DIR + zero_shift
+
+raw is degrees from the servo's centre step (2048); zero_shift is
+params.KNEE_STRAIGHT_DEG on a knee (a bent shin that looks straight is that
+far from the IK's straight; applied live, so records store the
+`knee_straight_deg` their stops were measured with) and 0 elsewhere.
+
+Limits per joint: the stops in the calibration records, each pulled in by
+--margin so a joint is never pushed into a hardstop, and cut so the servo
+never crosses its 0/4095 rollover (it would turn the long way round, through
+the stops). No record, or a record from a different calibration than params
+holds, falls back to params.SAFE_RANGE_DEG_BY_JOINT_TYPE. Arrows stop AT the
+limit; a typed angle outside it is refused. Keys pressed during a move are
+dropped, so a held arrow never queues moves.
 
 Only joints that answered at startup and belong to --legs are ever written
-(a position write turns torque on); everything else stays limp. Raw steps are
-written directly rather than through ServoDriver.command(), whose per-type
-clamp can disagree with the measured stops.
+(a position write turns torque on); the rest stay limp. Raw steps are
+written directly, not through ServoDriver.command(), whose per-type clamp
+can disagree with the measured stops.
 """
 
 import argparse
@@ -42,25 +49,34 @@ import sys
 import time
 from pathlib import Path
 
-from qbi import params  # noqa: E402
-from qbi import paths
+from qbi import params, paths
 
 RECORDS = paths.CALIBRATION_RECORDS
 STEPS_PER_DEG = 4096.0 / 360.0
 CENTER = 2048
 SEAM_MARGIN_DEG = 3.0
 BEYOND_STOP_DEG = 3.0   # reading this far past a measured stop: calibration is off
-RAMP_DEG = 1.0        # ramp increment
-RAMP_DT_S = 0.02      # one increment per 20 ms -> 50 deg/s
+RAMP_DEG = 1.0        # one ramp increment every RAMP_DT_S -> 50 deg/s
+RAMP_DT_S = 0.02
 READ_EVERY_S = 0.25   # live position refresh
 OFF_WARN_DEG = 3.0    # read vs target beyond this: flagged
 STEP_KEYS = {"1": 1.0, "2": 2.0, "5": 5.0, "0": 10.0}
 
 
+def raw_deg(steps):
+    """Servo steps -> degrees from the centre step, no calibration applied."""
+    return (steps - CENTER) / STEPS_PER_DEG
+
+
+def wrap180(deg):
+    """Into [-180, 180)."""
+    return (deg + 180.0) % 360.0 - 180.0
+
+
 def zero_shift(index):
-    """params.KNEE_STRAIGHT_DEG for a knee, 0 otherwise (see the param)."""
+    """params.KNEE_STRAIGHT_DEG for a knee, 0 otherwise."""
     if params.JOINT_TYPES[index % 3] == "knee":
-        return float(getattr(params, "KNEE_STRAIGHT_DEG", 0.0))
+        return float(params.KNEE_STRAIGHT_DEG)
     return 0.0
 
 
@@ -74,8 +90,7 @@ def to_steps(index, logical):
 
 
 def to_logical(index, steps):
-    raw = (steps - CENTER) / STEPS_PER_DEG
-    return (raw - params.CALIB_OFFSETS[index]) * params.MOTOR_DIRS[index] + zero_shift(index)
+    return (raw_deg(steps) - params.CALIB_OFFSETS[index]) * params.MOTOR_DIRS[index] + zero_shift(index)
 
 
 def load_limits(margin, records_dir=RECORDS):
@@ -97,14 +112,13 @@ def load_limits(margin, records_dir=RECORDS):
             source = "safe range (record is stale)" if stale else "safe range"
             stops = None
         else:
-            # stops were recorded with the knee correction of that day;
-            # follow any change to it since
+            # follow any change to KNEE_STRAIGHT_DEG since the stops were measured
             moved = zero_shift(i) - float(r.get("knee_straight_deg", 0.0))
             stops = (min(r["end_1_deg"], r["end_2_deg"]) + moved,
                      max(r["end_1_deg"], r["end_2_deg"]) + moved)
             lo, hi = stops[0] + margin, stops[1] - margin
             source = "measured"
-        # Seam: raw = L*dir + offset must stay inside (-180, 180).
+        # Rollover: raw = (L - zero_shift) * dir + offset must stay inside (-180, 180).
         d, off = params.MOTOR_DIRS[i], params.CALIB_OFFSETS[i]
         a = (-180.0 + SEAM_MARGIN_DEG - off) * d + zero_shift(i)
         b = (180.0 - SEAM_MARGIN_DEG - off) * d + zero_shift(i)
@@ -147,9 +161,9 @@ class JogSession:
         return "no reply" if not self.answered[i] else "not in --legs"
 
     def angle(self, i, steps):
-        """A servo reading in joint degrees, taken across the servo's 0/4095
-        rollover when that lands it nearer the joint's measured stops (a
-        knee folded past the rollover reads +180 instead of -180)."""
+        """A servo reading in joint degrees, unwrapped across the servo's
+        0/4095 rollover toward the measured stops (a fully folded knee reads
+        -180, not +180)."""
         raw = to_logical(i, steps)
         lim = self.limits[i]
         a, b = lim["stops"] if lim["stops"] else (lim["lo"], lim["hi"])
@@ -164,11 +178,10 @@ class JogSession:
     def joint_state(self, i):
         """(movable, note) for a powered joint, from where it was last sent.
 
-        Not movable when it sits past the servo's rollover point (any command
-        from there makes the servo turn the long way round, through the stop
-        -- only a hand can bring it back) or well beyond its measured stops.
-        Movable but noted when it rests in the pad next to a stop: it may
-        then only move toward the middle."""
+        Not movable past the servo's rollover point (any command turns it the
+        long way round, into the stop -- only a hand can bring it back) or
+        well beyond its measured stops. Resting in the margin next to a stop
+        it is movable, but only toward the middle."""
         if i not in self.active:
             return False, self.status(i)
         here, lim = self.target(i), self.limits[i]
@@ -209,7 +222,7 @@ class JogSession:
         return False
 
     def runstopped(self):
-        return bool(getattr(self.driver, "runstopped", False))
+        return bool(self.driver.runstopped)
 
     def refresh(self):
         """Re-read the active joints (one sync-read)."""
@@ -286,7 +299,7 @@ class JogSession:
         if not self.runstopped():
             self.message = "runstop is not on"
             return False
-        if not getattr(self.driver, "runstop_clear", True):
+        if not self.driver.runstop_clear:
             self.message = "the runstop button is still engaged -- release it first"
             return False
         if not self.driver.resume_after_runstop(measured_first=False):

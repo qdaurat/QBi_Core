@@ -1,26 +1,15 @@
 #!/usr/bin/env python3
-"""RobotController checks against a fake servo driver. No hardware.
+"""RobotController against a fake servo driver and a fake pad. No hardware.
 
-    python3 qbi_dev_tests/test_controller.py
-
-Focused on the startup ramp, which exists for a safety reason and is
-otherwise only exercisable by watching a real robot lurch.
-
-Servos run with Goal_Velocity 0 -- unlimited -- because anything less cannot
-track a 1.5Hz trot (a limit of 1000 was why the robot jittered in place
-instead of walking). The cost is that one command spanning a large angle
-executes at full speed, which matters exactly once: the first command after
-torque comes on, when the robot's real pose is whatever it was left in.
-ramp_from_measured() closes that gap in small steps. These tests pin that
-behaviour down.
+Covers coordinated motion, the pad -> body-axis signs, the l2 gestures, the
+bark, telemetry polling and the startup ramp. Servos run at unlimited speed
+(Goal_Velocity 0), so one command across a large angle executes at full
+speed; ramp_from_measured() is what keeps the first command after torque-on
+from being a lurch.
 """
 
-import sys
-from pathlib import Path
-
-
-from qbi.behavior.controller import (
-    RobotController, build_parser, CONTROL_DT, CONTROL_HZ)
+from qbi.apps.walk_keyboard import build_parser
+from qbi.behavior.controller import RobotController, CONTROL_DT, CONTROL_HZ
 # Imported for its coordination math only -- module import opens no port.
 from qbi.hardware.servo_driver import ServoDriver
 from qbi import params
@@ -52,11 +41,6 @@ class FakeDriver:
         self.sync_times.append(sync_time)
         return joint_degrees
 
-    def poll_one(self):
-        index = self.polls % len(self.servo_ids)
-        self.polls += 1
-        return index, None
-
     def poll_group(self):
         group = params.SERVO_CHAINS[list(params.SERVO_CHAINS)[self.polls % 4]]
         self.polls += 1
@@ -71,8 +55,7 @@ class FakeDriver:
 
 
 class FakePad:
-    """A gamepad, frozen. Duck-types the slice of JoystickHandler that
-    RobotController._read_input() actually reaches for."""
+    """A pad frozen in one position: the surface RobotController reads."""
 
     connected = True
 
@@ -122,29 +105,21 @@ def biggest_step(commands):
 
 def test_speed_defaults_to_unlimited():
     """0 means no limit on these servos. A positive default silently
-    throttles every joint below what a trot needs.
-
-    Lives in qbi.params now (it used to be servo_driver's own
-    DEFAULT_SPEED constant), so this is also what pins the rename."""
+    throttles every joint below what a trot needs."""
     assert params.SERVO_SPEED == 0
 
 
 # -- coordinated motion ---------------------------------------------------
 #
-# Goal_Velocity is an ABSOLUTE rate, so one shared value makes every joint
-# turn at the same deg/s and a joint with more travel finishes later. On this
-# robot that bent a commanded straight 25mm foot lift into an 8.6mm bow and
-# crept the robot forward with zero stride commanded. Sizing each servo's
-# velocity to its own travel is the fix; these pin it down.
+# Goal_Velocity is an absolute rate, so one shared value lets a joint with
+# more travel finish later and bows the foot path. Each servo's velocity is
+# sized to its own travel instead.
 
 def test_ticks_request_coordinated_moves_when_enabled():
     """Every tick must hand the driver a sync_time, and it must be SHORTER
     than the tick so the joints arrive early and hold rather than racing the
-    next command's deadline.
-
-    Driven off an explicit fraction rather than whatever SYNC_MOVE_FRACTION
-    happens to be set to today -- that is a tuning knob and this is the
-    mechanism. test_zero_sync_fraction_reads_as_off covers the 0 case."""
+    next command's deadline. Uses an explicit fraction: SYNC_MOVE_FRACTION
+    is a tuning knob, this tests the mechanism."""
     controller = RobotController(driver=FakeDriver(), verbose=False)
     controller.gait.set_stand(True)
     original = params.SYNC_MOVE_FRACTION
@@ -162,13 +137,8 @@ def test_ticks_request_coordinated_moves_when_enabled():
 
 
 def test_zero_sync_fraction_reads_as_off():
-    """SYNC_MOVE_FRACTION = 0 has to reach the driver as None, not as 0.0.
-
-    The driver treats both alike, so this is not a behaviour bug -- it is an
-    OBSERVABILITY one. 0.0 looks like a coordinated move whose deadline is
-    zero, so nothing downstream (and nothing on the banner) could tell the
-    operator that coordination was switched off. It is currently 0 in
-    qbi.params, which is exactly when it matters."""
+    """SYNC_MOVE_FRACTION = 0 reaches the driver as None, not 0.0, so "off"
+    is one recognisable value (the banner reports it)."""
     controller = RobotController(driver=FakeDriver(), verbose=False)
     original = params.SYNC_MOVE_FRACTION
     params.SYNC_MOVE_FRACTION = 0.0
@@ -202,12 +172,8 @@ def test_sync_velocity_is_proportional_to_travel():
 
 
 def test_stationary_joints_keep_full_holding_authority():
-    """A joint that is not moving must NOT get a scaled-down velocity.
-
-    Velocity is a limit, not a demand: scaling a still joint towards zero
-    does not hold it, it makes it soft. Measured on hardware -- a stationary
-    hip_aa given velocity 1 sagged 0.33deg, because correcting even that
-    would have taken 3.7 seconds."""
+    """A joint that is not moving must NOT get a scaled-down velocity:
+    velocity is a limit, so a near-zero one makes the joint soft, not held."""
     driver = ServoDriver.__new__(ServoDriver)
     driver._last_steps = [1000, 1000]
     speeds = driver._sync_speeds([1000, 1300], sync_time=0.5, base_speed=0)
@@ -218,14 +184,12 @@ def test_stationary_joints_keep_full_holding_authority():
 
 # -- stick -> robot mapping -----------------------------------------------
 #
-# Every one of these is a sign that can be inverted without anything
-# crashing: the robot just walks or leans the wrong way, which reads as a
-# mechanical problem rather than a mapping one. The gait engine's frame is
-# REP-103 (+x forward, +y left, +z up) and the sticks are screen-flavoured
-# (+1 up, +1 right), so the conversions genuinely do not all go the same way.
+# A flipped sign here crashes nothing; the robot just goes the wrong way. The
+# gait frame is +x forward / +y left / +z up and the sticks read +1 up / +1
+# right, so the conversions do not all go the same way.
 
 def drive(pad, ticks=1):
-    controller = RobotController(joystick=pad, ramp_seconds=0.0, verbose=False)
+    controller = RobotController(pad=pad, ramp_seconds=0.0, verbose=False)
     controller.gait.set_stand(True)
     for _ in range(ticks):
         controller.step(dt=CONTROL_DT)
@@ -237,17 +201,13 @@ def test_left_stick_up_walks_forward():
 
 
 def test_left_stick_left_strafes_left():
-    """Stick left reads -1; the gait engine's strafe is +1 for LEFT, because
-    it speaks the +y-is-left frame. So this one is negated, and getting it
-    wrong sends the robot away from the stick."""
+    """Stick left reads -1 and strafe +1 is LEFT, so this one is negated."""
     assert drive(FakePad(left_x=-1.0)).gait._target_strafe > 0
     assert drive(FakePad(left_x=+1.0)).gait._target_strafe < 0
 
 
 def test_right_stick_right_turns_right():
-    """set_command's turn is the documented odd one out: +1 is RIGHT, which
-    is a negative yaw rate. Kept that way because the vision behaviors steer
-    through it -- so the stick passes straight through, unnegated."""
+    """set_command's turn is +1 for RIGHT, so the stick passes through."""
     assert drive(FakePad(right_x=1.0)).gait._target_turn > 0
 
 
@@ -266,7 +226,7 @@ def test_right_stick_vertical_does_nothing():
 def idle_joint_motion(march_in_place):
     """Largest joint move between two consecutive ticks of a settled,
     standing robot with the sticks centred, in degrees."""
-    controller = RobotController(driver=FakeDriver(), joystick=FakePad(),
+    controller = RobotController(driver=FakeDriver(), pad=FakePad(),
                                  march_in_place=march_in_place,
                                  ramp_seconds=0.0, verbose=False)
     controller.gait.set_stand(True)
@@ -278,16 +238,11 @@ def idle_joint_motion(march_in_place):
     return biggest_step(controller.driver.commands)
 
 
-def test_teleop_stands_still_when_nothing_is_commanded():
-    """Marching in place was a tuning aid and is off here now: the bus must
-    see one unchanging pose while the sticks are centred.
-
-    Compared against the SAME controller with marching on rather than an
-    absolute epsilon. Idle is not bit-exact -- the height blend converges
-    geometrically and is still creeping by nanodegrees -- so the honest
-    statement is "orders of magnitude below a real step", and the marching
-    run is what supplies the scale.
-    """
+def test_stands_still_when_nothing_is_commanded():
+    """With march_in_place off the bus sees one unchanging pose while the
+    sticks are centred. Compared against the same controller marching,
+    because idle is not bit-exact (the height blend still creeps by
+    nanodegrees)."""
     still = idle_joint_motion(march_in_place=False)
     stepping = idle_joint_motion(march_in_place=True)
     assert stepping > 0.5, (
@@ -298,25 +253,14 @@ def test_teleop_stands_still_when_nothing_is_commanded():
         f"{stepping:.3f} -- the legs are still cycling")
 
 
-def test_the_keyboard_tool_stands_still_by_default():
-    """Since 2026-12-11 qbi_keyboard_teleop no longer opts into marching in
-    place: with nothing pressed the robot stands still, as with the pad.
-    --march-in-place still turns it on for a run."""
-    from qbi.apps.walk_keyboard import main as keyboard_main
-    import inspect
-    source = inspect.getsource(keyboard_main)
-    assert '"march_in_place": True' not in source, (
-        "qbi_keyboard_teleop turns marching on again")
+def test_walk_keyboard_stands_still_by_default():
+    """Marching follows params.MARCH_IN_PLACE (off); the flag turns it on."""
     parser = build_parser()
     assert parser.parse_args([]).march_in_place is params.MARCH_IN_PLACE is False
     assert parser.parse_args(["--march-in-place"]).march_in_place is True
 
 
-def test_march_default_comes_from_params():
-    assert build_parser().parse_args([]).march_in_place is params.MARCH_IN_PLACE
-
-
-# -- L2, the pose modifier -------------------------------------------------
+# -- l2, the pose modifier -------------------------------------------------
 
 def posing(**axes):
     pad = FakePad(**axes)
@@ -325,9 +269,8 @@ def posing(**axes):
 
 
 def test_l2_stops_the_robot_walking():
-    """"Static gesture" means static. A 8-12deg tilt on top of a full-stride
-    trot is a leg reaching past where it can go, and the safe-range sweep
-    that guards the pose envelope assumes zero stride."""
+    """Posing forces locomotion to zero: the pose envelope (and the
+    safe-range sweep guarding it) assumes zero stride."""
     controller = posing(left_x=1.0, left_y=1.0, right_x=1.0)
     assert controller.gait._target_stride == 0.0
     assert controller.gait._target_turn == 0.0
@@ -342,17 +285,14 @@ def test_l2_left_stick_up_tilts_forward():
 
 
 def test_l2_left_stick_left_tilts_left():
-    """Tilt left = the LEFT side drops. +roll LIFTS the left side, so tilting
-    left is NEGATIVE roll -- and stick-left is already -1, so it passes
-    through unnegated. Two sign flips that cancel, which is exactly the kind
-    of thing that gets 'simplified' wrong."""
+    """Tilt left = left side down = NEGATIVE roll; stick-left is already -1,
+    so it passes through unnegated."""
     roll, pitch, yaw = posing(left_x=-1.0).gait._target_pose
     assert roll < 0 and pitch == 0 and yaw == 0
 
 
 def test_l2_right_stick_left_rotates_left():
-    """Rotate left = counter-clockwise = POSITIVE yaw. Stick-left is -1, so
-    this one IS negated -- unlike the roll above."""
+    """Rotate left = POSITIVE yaw; stick-left is -1, so this one IS negated."""
     roll, pitch, yaw = posing(right_x=-1.0).gait._target_pose
     assert yaw > 0 and roll == 0 and pitch == 0
 
@@ -360,7 +300,7 @@ def test_l2_right_stick_left_rotates_left():
 def test_releasing_l2_commands_level_again():
     pad = FakePad(left_y=1.0)
     pad.buttons["l2"] = True
-    controller = RobotController(joystick=pad, ramp_seconds=0.0, verbose=False)
+    controller = RobotController(pad=pad, ramp_seconds=0.0, verbose=False)
     controller.gait.set_stand(True)
     controller.step(dt=CONTROL_DT)
     assert controller.gait._target_pose[1] > 0
@@ -373,13 +313,11 @@ def test_releasing_l2_commands_level_again():
 
 
 def test_pose_never_reaches_the_bus_as_a_step():
-    """The commanded pose zeroes in one tick when L2 is released; the pose
-    the LEGS see must not. This is the same property test_gait_engine pins
-    inside the engine, checked here at the joint angles the bus actually
-    gets."""
+    """The commanded pose zeroes in one tick when l2 is released; the joint
+    angles on the bus must not jump."""
     pad = FakePad(left_x=1.0, left_y=1.0, right_x=1.0)
     pad.buttons["l2"] = True
-    controller = RobotController(driver=FakeDriver(), joystick=pad,
+    controller = RobotController(driver=FakeDriver(), pad=pad,
                                  ramp_seconds=0.0, verbose=False)
     controller.gait.set_stand(True)
     for _ in range(400):
@@ -390,24 +328,21 @@ def test_pose_never_reaches_the_bus_as_a_step():
     for _ in range(100):
         controller.step(dt=CONTROL_DT)
     step = biggest_step(controller.driver.commands)
-    # The left stick stays in the corner, so after the release the robot
-    # WALKS at full stride+turn+strafe, and the biggest tick in this window
-    # is that walk's own swing, not the release: 5.13deg on the crawl at
-    # STAND_HEIGHT 140 and 5.35 at 170 (2026-12-11, legs straighter). A step
-    # from the pose itself would be ~the whole tilt at once, far above this.
+    # The sticks stay in the corner, so after the release the robot walks
+    # at full stride+turn+strafe and the biggest tick here is that walk's
+    # own swing (~5.4deg). A step from the pose would be the whole tilt.
     assert step < 6.0, (
         f"releasing the pose jumped a joint {step:.1f}deg in one tick")
 
 
-# -- CIRCLE, the bark ------------------------------------------------------
+# -- the bark ------------------------------------------------------------
 
 def test_one_press_is_one_bark():
-    """CIRCLE is a one-shot, not a latch. Holding the button down, or just
-    the 50Hz loop ticking on afterwards, must not turn one press into a
-    stream -- was_pressed() consumes the edge and nothing repeats."""
+    """One press (circle) is one bark: was_pressed() consumes the edge and
+    the loop ticking on afterwards repeats nothing."""
     voice = FakeVoice()
     pad = FakePad()
-    controller = RobotController(joystick=pad, voice=voice, ramp_seconds=0.0,
+    controller = RobotController(pad=pad, voice=voice, ramp_seconds=0.0,
                                  verbose=False)
     pad.edges.add("circle")
     controller.step(dt=CONTROL_DT)
@@ -416,7 +351,7 @@ def test_one_press_is_one_bark():
     for _ in range(int(10.0 * CONTROL_HZ)):        # ten seconds of ticks
         controller.step(dt=CONTROL_DT)
     assert voice.barks == 1, (
-        f"{voice.barks} barks from a single press -- CIRCLE is latching")
+        f"{voice.barks} barks from a single press -- the bark is latching")
 
 
 def test_a_second_press_barks_again():
@@ -428,10 +363,8 @@ def test_a_second_press_barks_again():
     assert voice.barks == 2
 
 
-def test_mashing_circle_does_not_overlap_barks():
-    """Playback is fire-and-forget in a detached process, so two barks fired
-    close together really would play over each other. The gap is set just
-    past the length of the sound."""
+def test_mashing_the_bark_does_not_overlap_barks():
+    """Playback is fire-and-forget, so the gap must exceed the sound."""
     voice = FakeVoice()
     controller = RobotController(voice=voice, ramp_seconds=0.0, verbose=False)
     now = 0.0
@@ -445,7 +378,7 @@ def test_mashing_circle_does_not_overlap_barks():
 
 
 def test_bark_without_a_voice_does_not_explode():
-    """--no-voice, or no speaker plugged in. A dry run must still work."""
+    """--no-voice, or no speaker plugged in."""
     controller = RobotController(ramp_seconds=0.0, verbose=False)
     assert controller.bark(now=0.0) is False       # nothing played
     controller.bark(now=99.0)
@@ -454,8 +387,7 @@ def test_bark_without_a_voice_does_not_explode():
 # -- the startup ramp -----------------------------------------------------
 
 def test_ramp_starts_from_the_measured_pose():
-    """First command must match where the robot actually IS, not where the
-    gait wishes it were -- that is the whole point."""
+    """The first command is where the robot actually IS."""
     measured = [30.0] * 12
     controller = RobotController(driver=FakeDriver(measured=measured),
                                  ramp_seconds=0.2, verbose=False)
@@ -479,8 +411,8 @@ def test_ramp_ends_at_the_gait_pose():
 
 
 def test_ramp_breaks_a_big_move_into_small_ones():
-    """The safety property: no single command may span a large angle, since
-    at unlimited speed a large commanded step IS a lurch."""
+    """No single command may span a large angle: at unlimited speed a large
+    step IS a lurch."""
     measured = [80.0] * 12   # a long way from the gait's sit pose
     controller = RobotController(driver=FakeDriver(measured=measured),
                                  ramp_seconds=1.0, verbose=False)
@@ -495,8 +427,7 @@ def test_ramp_breaks_a_big_move_into_small_ones():
 
 
 def test_ramp_is_skipped_when_servos_cannot_be_read():
-    """Ramping toward a pose we only half-know is worse than not ramping;
-    the operator gets told instead."""
+    """Ramping toward a half-known pose is worse than not ramping."""
     controller = RobotController(driver=FakeDriver(unreadable=True),
                                  ramp_seconds=0.2, verbose=False)
     assert controller.ramp_from_measured() is False
@@ -516,8 +447,7 @@ def test_ramp_can_be_disabled():
 
 
 def test_run_ramps_before_the_first_loop_command():
-    """The ramp has to happen inside run(), not be left to callers to
-    remember -- forgetting it is a lurch, and every behavior calls run()."""
+    """run() ramps by itself rather than leaving it to callers."""
     measured = [60.0] * 12
     controller = RobotController(driver=FakeDriver(measured=measured),
                                  ramp_seconds=0.3, verbose=False)
@@ -539,12 +469,8 @@ def test_step_commands_twelve_angles():
 
 
 def test_servo_samples_reach_the_safety_monitor():
-    """on_servo_sample is the hook servo watchers extend. If an
-    override forgets to call super(), the monitor silently stops being fed
-    and overheat / fault-flag / dropout detection quietly dies.
-
-    Each poll is one chain's sync-read, so it must deliver EVERY servo of
-    that chain, and four polls must cover all twelve joints exactly once."""
+    """Each poll is one chain's sync-read, delivering every servo of that
+    chain to the monitor; four polls cover all twelve joints exactly once."""
     class SpyMonitor:
         def __init__(self):
             self.indices = []
@@ -567,13 +493,10 @@ def test_servo_samples_reach_the_safety_monitor():
         f"{polls} polls over {ticks} ticks fed the monitor {monitor.indices}, "
         f"expected each of the 12 joints once")
 
-def test_telemetry_polls_slower_than_the_commands():
-    """Reads are throttled to one servo every SERVO_POLL_EVERY_N_TICKS.
 
-    Position writes ARE the gait, so they go every tick. Reads only feed the
-    safety monitor, and temperature does not move in 20ms -- so they run
-    slower and leave the bus budget to the commands.
-    """
+def test_telemetry_polls_slower_than_the_commands():
+    """One poll every SERVO_POLL_EVERY_N_TICKS: reads only feed the monitor
+    and leave the bus budget to the position writes."""
     every = params.SERVO_POLL_EVERY_N_TICKS
     controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,
                                  verbose=False)
@@ -585,8 +508,7 @@ def test_telemetry_polls_slower_than_the_commands():
 
 
 def test_commands_still_go_out_every_single_tick():
-    """THE invariant the throttle must not break. Slowing telemetry is free;
-    slowing the position writes would slow the gait itself."""
+    """Slowing telemetry must never slow the position writes (the gait)."""
     controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,
                                  verbose=False)
     controller.gait.set_stand(True)
@@ -599,8 +521,7 @@ def test_commands_still_go_out_every_single_tick():
 
 
 def test_every_servo_still_comes_round():
-    """Round-robin, so a slower poll must still visit all 12 -- otherwise a
-    dead servo at the wrong index would never be sampled at all."""
+    """Round-robin polling still visits all 12 servos."""
     controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,
                                  verbose=False)
     n = len(controller.driver.servo_ids)
@@ -615,14 +536,13 @@ def test_relaxed_controller_sends_nothing():
     controller = RobotController(driver=FakeDriver(), ramp_seconds=0.0,
                                  verbose=False)
     controller.relaxed = True
-    assert controller.step() is not None or True
+    controller.step()
     assert controller.driver.commands == []
 
 
 def test_servo_log_gets_every_sample_with_its_commanded_angle():
     """--servo-log: each polled sample is logged next to the angle its joint
-    was last commanded, which is what turns a CSV into "this knee was told
-    -60 and sat at -40 with load pinned" after a run."""
+    was last commanded."""
     class SpyLog:
         def __init__(self):
             self.rows = []

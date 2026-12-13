@@ -1,17 +1,13 @@
-"""Audio output: spoken alerts and the bark.
+"""Audio out: spoken alerts and the bark, on the USB speaker.
 
-Two things matter here and both were getting silently wrong before:
+ALSA's default on this Pi is card 0, HDMI (cards 0/1 are HDMI, there is no
+~/.asoundrc), so anything played without a device goes nowhere audible. The
+USB speaker is therefore found BY NAME in /proc/asound/cards, since card
+order is not guaranteed. Playback is a detached process: the 50 Hz loop never
+waits on audio, and an alert never delays the servo relax that follows it.
 
-1. **Device selection.** This Pi has three ALSA cards -- two HDMI outputs and
-   the USB speaker -- and there is no ~/.asoundrc, so ALSA's default is
-   card 0, HDMI. Anything played without an explicit device goes to a monitor
-   that probably isn't plugged in. We look the USB card up BY NAME rather
-   than hardcoding an index, because index order is not guaranteed across
-   reboots or if a card is added.
-
-2. **Never blocking the control loop.** Playback is fire-and-forget in a
-   detached process. A 50Hz gait loop cannot afford to wait on audio, and a
-   fault announcement must not delay the servo relax that follows it.
+Alerts play sounds/voice/<name>.wav|.mp3|.ogg; with no file (or no speaker)
+the line is printed instead.
 """
 
 import re
@@ -25,21 +21,18 @@ from qbi import paths
 SOUNDS_DIR = paths.SOUNDS
 VOICE_DIR = SOUNDS_DIR / "voice"
 
-# Substrings identifying the USB speaker in /proc/asound/cards. The current
-# unit reports as "UACDemoV1.0" (a Jieli USB audio chip); the generic hints
-# cover a replacement speaker without needing a code change.
+# Substrings identifying the USB speaker in /proc/asound/cards. The fitted one
+# reports as "UACDemoV1.0"; the generic hints cover a replacement.
 SPEAKER_HINTS = ("uacdemo", "usb-audio", "usb audio")
 
-# Logical alert name -> file stem in sounds/voice/. Both .wav and .mp3 are
-# accepted, so a user-recorded mp3 can drop straight in over a generated wav.
+# Alert name (= file stem in sounds/voice/) -> what it says, printed when
+# there is no file to play.
 VOICE_LINES = {
     "critical_fault": "critical error. relaxing servos now. retrying in one minute.",
     "restarting": "restarting servos.",
     "giving_up": "repeated faults. shutting down.",
     "battery_low": "battery low.",
     "battery_critical": "battery critical. charge now.",
-    "fallen": "I have fallen.",
-    "stuck": "I am stuck.",
 }
 
 _AUDIO_EXTENSIONS = (".wav", ".mp3", ".ogg")
@@ -79,17 +72,15 @@ def resolve_line(name):
 class Voice:
     """Speaks alerts through the USB speaker.
 
-    Degrades quietly: with no speaker, no player, or no generated audio, it
-    prints the line instead of raising. A missing sound file must never take
-    down a safety monitor.
+    Never raises: with no speaker, player or sound file it prints the line,
+    because a missing sound must never take down the safety monitor.
     """
 
-    def __init__(self, card=None, enabled=True, cooldown_s=3.0, verbose=True):
-        self.enabled = enabled
+    # Per-line cooldown, so a fault that re-trips every tick doesn't stutter.
+    COOLDOWN_S = 3.0
+
+    def __init__(self, card=None, verbose=True):
         self.verbose = verbose
-        # Per-line cooldown, so a fault that re-trips every tick doesn't
-        # stutter the same phrase into itself.
-        self.cooldown_s = cooldown_s
 
         self.card = card if card is not None else find_speaker_card()
         # plughw, not hw: ALSA converts the rate / channels the file has to
@@ -109,32 +100,15 @@ class Voice:
 
     @property
     def available(self):
-        return self.enabled and self.card is not None and bool(self._aplay or self._mpg123)
-
-    # -- volume ------------------------------------------------------------
-
-    def set_volume(self, percent):
-        """Set the speaker's PCM volume, 0-100. Returns True on success."""
-        if self.card is None:
-            return False
-        try:
-            subprocess.run(
-                ["amixer", "-c", str(self.card), "-q", "set", "PCM", f"{int(percent)}%"],
-                check=True, capture_output=True, timeout=5)
-            return True
-        except Exception as exc:
-            if self.verbose:
-                print(f"Voice: could not set volume: {exc}")
-            return False
+        return self.card is not None and bool(self._aplay or self._mpg123)
 
     # -- playback ----------------------------------------------------------
 
     def say(self, name, force=False):
-        """Play the alert registered under `name`. Non-blocking.
+        """Play the alert `name`. Non-blocking; True if audio started.
 
-        Returns True if audio was actually started. `force` bypasses the
-        cooldown -- used for terminal announcements that must not be dropped
-        just because a related alert fired moments earlier.
+        `force` bypasses the cooldown, for announcements that must not be
+        dropped because a related alert fired moments earlier.
         """
         if not force and not self._cooldown_ok(name):
             return False
@@ -143,8 +117,6 @@ class Voice:
         path = resolve_line(name)
 
         if path is None or not self.available:
-            # No audio available: surface the text so the operator still
-            # learns what happened.
             reason = "no audio file" if path is None else "no speaker"
             print(f'  [voice: {reason}] "{text}"')
             return False
@@ -153,7 +125,7 @@ class Voice:
             print(f'  [voice] "{text}"')
         return self.play_file(path)
 
-    def play_file(self, path, force=False):
+    def play_file(self, path):
         """Play an arbitrary audio file on the speaker. Non-blocking."""
         path = Path(path)
         if not path.exists():
@@ -178,9 +150,8 @@ class Voice:
     def say_and_wait(self, name, timeout=10.0):
         """Play an alert and block until it finishes.
 
-        Only for terminal announcements right before the process exits --
-        otherwise the interpreter tears down mid-sentence and the operator
-        hears half a word. Never call this from the control loop.
+        Only for terminal announcements just before the process exits, so it
+        is not cut off mid-word. Never from the control loop.
         """
         path = resolve_line(name)
         text = VOICE_LINES.get(name, name)
@@ -200,7 +171,7 @@ class Voice:
             return False
 
     def bark(self, force=False):
-        """The dog bark, on the speaker rather than HDMI."""
+        """Play sounds/dog-bark.mp3. Non-blocking."""
         if not force and not self._cooldown_ok("bark"):
             return False
         return self.play_file(SOUNDS_DIR / "dog-bark.mp3")
@@ -222,13 +193,7 @@ class Voice:
         with self._lock:
             now = time.monotonic()
             last = self._last_played.get(name, 0.0)
-            if now - last < self.cooldown_s:
+            if now - last < self.COOLDOWN_S:
                 return False
             self._last_played[name] = now
             return True
-
-
-def missing_lines():
-    """Alert names with no audio file yet. Drop a .wav/.mp3 into sounds/voice/
-    named for the line to fill one in."""
-    return [name for name in VOICE_LINES if resolve_line(name) is None]

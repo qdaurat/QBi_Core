@@ -1,31 +1,26 @@
-#!/usr/bin/env python3
-"""The leg poser's backend (qbi.calibration/pose_session.py) on a simulated bus.
+"""The leg poser backend (qbi.calibration.pose_session) on a simulated bus.
 
-    python3 qbi_dev_tests/test_leg_poser.py
-
-What is pinned: its forward kinematics is the exact inverse of the gait's
-QBiKinematics.solve_leg_ik on all four legs; foot mode is OFF for a leg
-calibrated with zero halfway between the stops (the 2026-12-11 records) and
-ON for one zeroed at the IK's zero; EXECUTE moves the leg's three joints
-together and they all arrive; a plan with a joint out of range, a leg that
-is not powered, or a runstop is refused with nothing written; after RELAX
-the next move starts from where the joints lie; saved poses round-trip;
-the HTTP server answers /api/state and /api/plan.
+Pinned: its forward kinematics is the exact inverse of
+QBiKinematics.solve_leg_ik on all four legs; foot mode is OFF for records
+zeroed halfway between the stops and ON for records zeroed at the IK's zero;
+EXECUTE moves a leg's three joints together and they all arrive; a plan with
+a joint out of range, an unpowered leg, or a runstop is refused with nothing
+written; after RELAX the next move starts where the joints lie; saved poses
+round-trip; the HTTP server answers /api/state, /api/plan and /api/execute.
 """
 
 import json
 import math
-import sys
 import tempfile
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
-
 from qbi import params
-from qbi.hardware.ik import QBiKinematics
 from qbi.calibration import pose_session as ps
-from qbi.calibration.jog import load_limits
+from qbi.calibration.jog import SEAM_MARGIN_DEG, load_limits, to_logical, to_steps
+from qbi.hardware.ik import QBiKinematics
 
 FL, FR = 0, 1
 
@@ -63,6 +58,11 @@ def session(stops=IK_ZERO, legs=("FL", "FR"), moves=None):
     return s
 
 
+def commanded(s, i):
+    """Joint i's last commanded angle."""
+    return to_logical(i, s.jog.steps[i])
+
+
 def test_fk_inverts_the_gait_ik_on_every_leg():
     ik = QBiKinematics()
     for leg in range(4):
@@ -97,16 +97,15 @@ def test_foot_mode_on_for_ik_zero():
 
 
 def test_execute_moves_three_joints_together_and_arrives():
-    from qbi.calibration.jog import to_logical
     moves = []
     s = session(moves=moves)
-    start = [ps.logical_now(s, j) for j in range(3)]
+    start = [commanded(s, j) for j in range(3)]
     target = s.plan_from_foot(FL, (20, 42, -140))["joints"]
     moves.clear()
     r = s.execute(FL, target, 1.0)
     assert r["ok"], r
     for j in range(3):          # a joint within MOVE_EPS of its target is left alone
-        assert abs(ps.logical_now(s, j) - target[j]) < ps.MOVE_EPS_DEG, (j, target)
+        assert abs(commanded(s, j) - target[j]) < ps.MOVE_EPS_DEG, (j, target)
     # every write carried all three FL joints
     assert all({12, 13} <= set(m) for m in moves), moves[:2]
     # coordinated: halfway through, every joint is the same fraction of its way
@@ -139,7 +138,6 @@ def test_after_relax_the_move_starts_where_the_joint_lies():
     s = session()
     s.relax()
     sid = params.SERVO_IDS[1]
-    from qbi.calibration.jog import to_steps
     s.driver.bus.pos[sid] = to_steps(1, 30.0)          # pushed by hand while limp
     r = s.execute(FL, [0.0, 30.0, -20.0], 0.5)
     assert r["ok"], r
@@ -180,8 +178,6 @@ def test_a_blocked_joint_the_plan_leaves_alone_does_not_block():
     s = session()
     knee = 2
     # put the knee "past the rollover": a raw position beyond the seam edge
-    off, d = params.CALIB_OFFSETS[knee], params.MOTOR_DIRS[knee]
-    from qbi.calibration.jog import SEAM_MARGIN_DEG
     raw = 180.0 - SEAM_MARGIN_DEG / 2.0
     steps = int(round(2048 + raw * 4096 / 360.0)) % 4096
     s.jog.steps[knee] = s.driver.bus.pos[13] = steps
@@ -200,15 +196,13 @@ def test_a_blocked_joint_the_plan_leaves_alone_does_not_block():
 def test_after_relax_hand_moves_are_followed():
     s = session()
     s.relax()
-    from qbi.calibration.jog import to_steps
     s.driver.bus.pos[12] = to_steps(1, 33.0)                 # moved by hand
     s.start_polling()
     try:
-        import time as _t
         for _ in range(50):
             if abs(s.jog.target(1) - 33.0) < 0.2:
                 break
-            _t.sleep(0.02)
+            time.sleep(0.02)
     finally:
         s.stop()
     assert abs(s.jog.target(1) - 33.0) < 0.2, s.jog.target(1)
@@ -225,7 +219,6 @@ def test_two_legs_move_together_in_one_move():
     fl_fe, fr_fe = params.SERVO_IDS[1], params.SERVO_IDS[4]
     assert all(fl_fe in m and fr_fe in m for m in moves)
     mid = moves[len(moves) // 2]
-    from qbi.calibration.jog import to_logical
     s0 = [0.0, 0.0]   # both hip_fe started at 0 in the sim
     frac_fl = (to_logical(1, mid[fl_fe]) - s0[0]) / 20.0
     frac_fr = (to_logical(4, mid[fr_fe]) - s0[1]) / 30.0
@@ -263,7 +256,7 @@ def test_http_execute_takes_one_leg_or_several():
                                      headers={"Content-Type": "application/json"})
         return json.loads(urllib.request.urlopen(req).read())
     try:
-        r = post({"leg": FL, "joints": [0, 10, -20], "seconds": 0.3})       # the old request
+        r = post({"leg": FL, "joints": [0, 10, -20], "seconds": 0.3})       # one leg
         assert r["ok"], r
         r = post({"plans": {"0": [0, 25, -50], "1": [0, 15, -30]}, "seconds": 0.3})
         assert r["ok"] and r["legs"] == [FL, FR], r

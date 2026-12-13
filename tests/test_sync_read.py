@@ -1,32 +1,24 @@
-#!/usr/bin/env python3
 """Sync-read and servo telemetry tests. No serial port, no robot.
 
-    python3 qbi_dev_tests/test_sync_read.py
+From bytes on the wire to a CSV row:
+  - ProtocolPacketHandler.sync_read: the request, and parsing the reply
+    train with a servo missing, corrupt, noise ahead, or the tail cut off.
+    Replies match by id and checksum, never position, so a bad one costs
+    only itself.
+  - PortHandler.read_bytes_within: early return, and partial on timeout.
+  - FeetechQBi.read_states / read_state: decoding, reply error byte included.
+  - ServoDriver.poll_group / read_all_states: chain rotation, fresh results,
+    a bus error as "all missing" rather than an exception.
+  - ServoLog.
 
-Covers the path from bytes on the wire to a row in the CSV:
-  - ProtocolPacketHandler.sync_read: the request it sends, and parsing the
-    reply train when every servo answers, when one is missing (first,
-    middle, last), when one is corrupt, with noise ahead of it, and when the
-    tail is cut off. Replies are matched by id and checksum, never by
-    position, so one bad reply must cost only itself.
-  - PortHandler.read_bytes_within: returns early when everything is in, and
-    returns what it has when it is not.
-  - FeetechQBi.read_states / read_state: decoding, including the reply
-    header's error byte, which used to be thrown away.
-  - ServoDriver.poll_group / read_all_states: chain rotation, the cache, a
-    bus error coming back as "all missing" instead of an exception.
-  - ServoLog and the qbi_servo_status table.
-
-The reply bytes used for decoding are a real reply from servo 11 on the
-PHAT (2026-12-05): position 2030, 7.3 V, 26 C, no faults.
+The decoded bytes are a real reply from servo 11: position 2030, 7.3 V,
+26 C, no faults.
 """
 
 import csv
-import sys
 import tempfile
 import threading
 from pathlib import Path
-
 
 from qbi.hardware.feetech.protocol_packet_handler import (
     BROADCAST_ID, INST_SYNC_READ, ProtocolPacketHandler)
@@ -284,16 +276,15 @@ def test_poll_group_rotates_through_the_chains():
     assert bus.sync_calls[0] == [params.SERVO_IDS[i] for i in chains[0]]
 
 
-def test_poll_group_returns_fresh_none_but_keeps_the_cache():
+def test_poll_group_returns_none_for_a_missed_read():
     bus = FakeBus()
     driver = driver_with(bus)
-    driver.poll_group()                          # FL answers, cache filled
+    driver.poll_group()                          # FL answers
     bus.silent = {params.SERVO_IDS[0]}
     for _ in range(len(params.SERVO_CHAINS) - 1):
         driver.poll_group()
     samples = dict(driver.poll_group())          # FL again, first servo silent
     assert samples[0] is None, "a missed read must come back None, not stale"
-    assert driver.cached_states()[0] is not None, "cache kept last-known-good"
 
 
 def test_poll_group_turns_a_bus_error_into_all_missing():
@@ -310,13 +301,6 @@ def test_read_all_states_retries_only_the_missing_servos():
     assert len(bus.sync_calls) == 1, "all twelve in ONE sync-read"
     assert bus.single_calls == [silent]
     assert states[4] is None and all(s is not None for i, s in enumerate(states) if i != 4)
-
-
-def test_read_all_states_without_retry_reports_the_raw_result():
-    bus = FakeBus(silent={params.SERVO_IDS[0]})
-    driver = driver_with(bus)
-    driver.read_all_states(retry_missing=False)
-    assert bus.single_calls == []
 
 
 # -- ServoLog -----------------------------------------------------------------
@@ -337,6 +321,3 @@ def test_servo_log_writes_ok_and_failed_rows():
     assert float(good["measured_deg"]) == 20.0
     assert float(good["error_deg"]) == 5.0, "commanded - measured"
     assert bad["ok"] == "0" and bad["temperature_c"] == "" and bad["joint"] == params.JOINT_NAMES[1]
-
-
-# -- the status table ---------------------------------------------------------

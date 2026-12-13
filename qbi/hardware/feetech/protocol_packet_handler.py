@@ -1,15 +1,12 @@
 """The FeeTech SMS/STS wire protocol.
 
-Packet framing (0xFF 0xFF ID LEN INST ... CHECKSUM), checksum, and the
-sign-magnitude encoding FeeTech uses for signed registers (a sign-flag bit
-over an N-bit magnitude, NOT two's complement -- the flag bit position
-varies per register, see table.STS_SMS_SERIES_ENCODINGS_TABLE).
+Packet framing (0xFF 0xFF ID LEN INST ... CHECKSUM), the checksum, and the
+sign-magnitude encoding of signed registers (a sign bit over an N-bit
+magnitude, not two's complement; the bit is per register, see
+table.STS_SMS_SERIES_ENCODINGS_TABLE).
 
-ProtocolPacketHandler takes a PortHandler and does full send+receive for
-each instruction -- it's the layer that "speaks FeeTech" over a port. It
-knows nothing about what a register *means* (that's servo_bus.py, driven by
-table.py); it only knows how to phrase read/write/sync-write instructions
-and parse the replies.
+ProtocolPacketHandler sends instructions over a PortHandler and parses the
+replies. What a register means is servo_bus.py's business.
 """
 
 import struct
@@ -22,11 +19,9 @@ INST_WRITE = 0x03
 INST_SYNC_READ = 0x82
 INST_SYNC_WRITE = 0x83
 
-# Per-servo allowance on top of the pure wire time when waiting for a SYNC
-# READ's replies. Measured on QBi_PHAT V0 at 250k (2026-12-05): each servo
-# leaves ~130us before its turn, and a servo that is MISSING from the bus
-# costs the ones after it ~300us more while they wait out its slot. 500us
-# covers both with margin.
+# Per-servo allowance on top of the wire time when waiting for a sync-read's
+# replies. Measured at 250k: each servo waits ~130 us before its turn, and a
+# MISSING servo delays the ones after it by ~300 us more.
 SYNC_READ_GAP_S = 0.0005
 # Fixed slack for the first reply's latency and scheduling.
 SYNC_READ_SLACK_S = 0.001
@@ -47,10 +42,10 @@ def sign_magnitude_encode(value, bitlen):
 class ProtocolPacketHandler:
     def __init__(self, port_handler, gate=None):
         self.port_handler = port_handler
-        # Runstop gate (qbi.runstop.guard.RunstopGuard), or
-        # None for an ungated bus. Asked before EVERY packet; a False answer
-        # drops the packet. This is the lowest layer every script shares, so
-        # nothing above it can get a position write past a runstop.
+        # Runstop gate (qbi.runstop.guard.RunstopGuard), or None for an
+        # ungated bus. Asked before EVERY packet; False drops it. This is the
+        # lowest layer every script shares, so nothing gets a position write
+        # past a runstop.
         self.gate = gate
 
     def _gate_allows(self, instruction, params):
@@ -75,14 +70,11 @@ class ProtocolPacketHandler:
         return None if reply is None else reply[1]
 
     def _read_reply_with_error(self, expected_id, data_len, extra_read=6):
-        """Read a status packet reply.
+        """Read one status packet as (error_byte, data), or None.
 
-        A well-formed reply is always exactly 6 + data_len bytes, so read
-        exactly that many first -- pyserial returns as soon as they arrive
-        (sub-millisecond at this baud rate) instead of blocking for the full
-        port timeout waiting for bytes that will never come. Only fall back
-        to reading (and re-scanning for) extra bytes if that exact-size read
-        didn't parse, e.g. stray noise ahead of the real header.
+        Reads exactly 6 + data_len bytes first, so pyserial returns as soon
+        as they arrive instead of waiting out the port timeout. Only if that
+        does not parse (noise ahead of the header) does it read a little more.
         """
         exact_len = 6 + data_len
         raw = self.port_handler.read_bytes(exact_len)
@@ -102,11 +94,10 @@ class ProtocolPacketHandler:
     def parse_status_packets(cls, raw, data_len, wanted_ids):
         """Every valid status packet in `raw` from an id in `wanted_ids`.
 
-        Returns {id: (error_byte, data)}. Matched by header, id, LENGTH and
-        checksum -- never by position in the stream -- so a missing servo, a
-        corrupt reply or a stray byte ahead of the first header costs only the
-        packet it touches, not every reply after it. The first valid packet
-        per id wins.
+        Returns {id: (error_byte, data)}. Matched by header, id, length and
+        checksum, never by position, so a missing servo, a corrupt reply or a
+        stray byte costs only the packet it touches. First valid packet per
+        id wins.
         """
         exact_len = 6 + data_len
         found = {}
@@ -125,11 +116,7 @@ class ProtocolPacketHandler:
         return found
 
     def ping(self, servo_id):
-        """Sends PING and returns True if the servo acked, False otherwise.
-
-        The reply itself carries no parameters (just an ack + checksum) --
-        unlike some other instructions, there's no data to return here.
-        """
+        """True if the servo answers a PING."""
         with self.port_handler.lock:
             self._send_instruction(servo_id, INST_PING, [])
             reply = self._read_reply(servo_id, 0)
@@ -141,25 +128,22 @@ class ProtocolPacketHandler:
         return None if reply is None else reply[1]
 
     def read_with_error(self, servo_id, address, size):
-        """Like read(), but returns (error_byte, data) so the servo's own
-        error flags from the reply header are not thrown away."""
+        """Like read(), but returns (error_byte, data): the reply header's
+        error flags."""
         with self.port_handler.lock:
             self._send_instruction(servo_id, INST_READ, [address, size])
             return self._read_reply_with_error(servo_id, size)
 
     def sync_read(self, servo_ids, address, size):
-        """One SYNC READ: every servo in servo_ids replies, in list order,
-        with `size` bytes from `address`.
+        """One SYNC READ: each servo in servo_ids replies, in order, with
+        `size` bytes from `address`.
 
-        Returns {id: (error_byte, data)} for the servos that answered. A
-        servo that did not answer is simply ABSENT -- measured on the real
-        bus, the servos after a missing one still reply (a little later), so
-        one dead servo or connector costs exactly its own entry.
+        Returns {id: (error_byte, data)} for the servos that answered; a
+        silent one is simply absent (the servos after it still reply).
 
-        Bounded wait: the replies' wire time plus a per-servo allowance (see
-        SYNC_READ_GAP_S). A plain read would stop at the port's own timeout
-        (params.BUS_READ_TIMEOUT_S, 5ms), which is shorter than a full
-        12-servo reply train and would silently truncate it.
+        Waits the replies' wire time plus SYNC_READ_GAP_S per servo, not the
+        port timeout (params.BUS_READ_TIMEOUT_S), which is shorter than a
+        12-servo reply train.
         """
         servo_ids = list(servo_ids)
         if not servo_ids:
@@ -176,11 +160,9 @@ class ProtocolPacketHandler:
             replies = self.parse_status_packets(raw, size, wanted)
             missing = len(wanted) - len(replies)
             if missing and len(raw) >= expected:
-                # The byte count was reached but not every reply parsed:
-                # something ahead of the train (noise, a stray byte) pushed
-                # the tail past the count. Read on for the missing replies'
-                # worth -- only in this case, so a genuinely silent servo
-                # still costs one wait, not two.
+                # The byte count was reached but not every reply parsed: noise
+                # ahead of the train pushed the tail past the count. Read on
+                # only in this case, so a silent servo costs one wait, not two.
                 extra = missing * (6 + size)
                 raw += self.port_handler.read_bytes_within(
                     extra, extra * 10.0 / baud + SYNC_READ_SLACK_S)
@@ -188,16 +170,14 @@ class ProtocolPacketHandler:
         return replies
 
     def write(self, servo_id, address, data):
-        """Writes raw bytes starting at `address`. Fire-and-forget: servos on
-        this bus aren't configured to ack WRITE instructions, so there's
-        nothing to confirm."""
+        """Write raw bytes at `address`. Fire-and-forget: the servos do not
+        ack WRITE on this bus."""
         with self.port_handler.lock:
             self._send_instruction(servo_id, INST_WRITE, [address] + list(data))
 
     def sync_write(self, servo_ids, start_address, per_servo_data):
-        """One SYNC WRITE instruction, writing the same address range on
-        multiple servos in a single bus transaction. per_servo_data is a
-        list of byte-lists, one per servo_id, all the same length."""
+        """One SYNC WRITE: the same address range on several servos in one
+        packet. per_servo_data is one equal-length byte list per servo_id."""
         data_len = len(per_servo_data[0])
         total_len = (data_len + 1) * len(servo_ids) + 4
         packet = [0xFF, 0xFF, BROADCAST_ID, total_len, INST_SYNC_WRITE, start_address, data_len]

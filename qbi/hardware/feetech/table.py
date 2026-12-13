@@ -12,18 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-FIRMWARE_MAJOR_VERSION = (0, 1)
-FIRMWARE_MINOR_VERSION = (1, 1)
-MODEL_NUMBER = (3, 2)
+"""STS3215 (FeeTech SMS/STS series) register map and signed-register encodings."""
 
-
-# data_name: (address, size_byte)
+# name: (address, size in bytes)
 # http://doc.feetech.cn/#/prodinfodownload?srcType=FT-SMS-STS-emanual-229f4476422d4059abfb1cb0
 STS_SMS_SERIES_CONTROL_TABLE = {
     # EPROM
-    "Firmware_Major_Version": FIRMWARE_MAJOR_VERSION,  # read-only
-    "Firmware_Minor_Version": FIRMWARE_MINOR_VERSION,  # read-only
-    "Model_Number": MODEL_NUMBER,  # read-only
+    "Firmware_Major_Version": (0, 1),  # read-only
+    "Firmware_Minor_Version": (1, 1),  # read-only
+    "Model_Number": (3, 2),  # read-only
     "ID": (5, 1),
     "Baud_Rate": (6, 1),
     "Return_Delay_Time": (7, 1),
@@ -78,77 +75,17 @@ STS_SMS_SERIES_CONTROL_TABLE = {
     "Hts": (83, 1),  # (ns) valid for firmware >= 2.54, other versions keep 0
     "Maximum_Velocity_Limit": (84, 1),
     "Maximum_Acceleration": (85, 1),
-    # NOTE: upstream ships this key with a TRAILING SPACE, so the obvious
-    # lookup raised KeyError. Fixed here -- it matters, because this is the
-    # acceleration actually in force whenever Acceleration (41) is 0, which
-    # is what this robot has been running with all along.
+    # The acceleration in force whenever Acceleration (41) is 0.
     "Acceleration_Multiplier": (86, 1),
 }
 
 
-STS_SMS_SERIES_BAUDRATE_TABLE = {
-    1_000_000: 0,
-    500_000: 1,
-    250_000: 2,
-    128_000: 3,
-    115_200: 4,
-    57_600: 5,
-    38_400: 6,
-    19_200: 7,
-}
-
-
-MODEL_CONTROL_TABLE = {
-    "sts_series": STS_SMS_SERIES_CONTROL_TABLE,
-    "sts3215": STS_SMS_SERIES_CONTROL_TABLE,
-}
-
-MODEL_RESOLUTION = {
-    "sts_series": 4096,
-    "sts3215": 4096,
-}
-
-MODEL_BAUDRATE_TABLE = {
-    "sts_series": STS_SMS_SERIES_BAUDRATE_TABLE,
-    "sts3215": STS_SMS_SERIES_BAUDRATE_TABLE,
-}
-
-# Sign-Magnitude encoding bits
+# Signed registers are sign-magnitude, not two's complement: name -> sign bit.
 STS_SMS_SERIES_ENCODINGS_TABLE = {
     "Present_Load": 10,
     "Homing_Offset": 11,
     "Goal_Position": 15,
     "Goal_Velocity": 15,
-    "Goal_Speed": 15,
     "Present_Position": 15,
     "Present_Velocity": 15,
-    "Present_Speed": 15,
-}
-
-MODEL_ENCODING_TABLE = {
-    "sts_series": STS_SMS_SERIES_ENCODINGS_TABLE,
-    "sts3215": STS_SMS_SERIES_ENCODINGS_TABLE,
-}
-
-SCAN_BAUDRATES = [
-    4_800,
-    9_600,
-    14_400,
-    19_200,
-    38_400,
-    57_600,
-    115_200,
-    128_000,
-    250_000,
-    500_000,
-    1_000_000,
-]
-
-MODEL_NUMBER_TABLE = {
-    "sts3215": 777,
-}
-
-MODEL_PROTOCOL = {
-    "sts_series": 0,
-    "sts3215": 0,
 }

@@ -1,52 +1,40 @@
 #!/usr/bin/env python3
-"""Calibrate the legs one at a time, joint by joint: FIRST END -> MIDDLE (zero) -> SECOND END.
+"""Calibrate the legs by hand, joint by joint: FIRST END -> MIDDLE -> SECOND END.
 
-    python3 qbi.calibration/qbi_leg_calibration.py               # FL, FR, RL, RR in turn
-    python3 qbi.calibration/qbi_leg_calibration.py --leg FL      # one leg
-    python3 qbi.calibration/qbi_leg_calibration.py --legs RL RR --joints knee
-    python3 qbi.calibration/qbi_leg_calibration.py --dry-run     # never writes params
+    python3 -m qbi.calibration.leg_calibration               # FL, FR, RL, RR in turn
+    python3 -m qbi.calibration.leg_calibration --leg FL      # one leg
+    python3 -m qbi.calibration.leg_calibration --legs RL RR --joints knee
+    python3 -m qbi.calibration.leg_calibration --dry-run     # never writes params
 
-Torque is OFF the whole time: you move each joint by hand. For every joint
-the script asks for three poses, in this order:
+Torque is OFF throughout. For every joint you move it by hand to three poses,
+each drawn on screen:
 
-    1. FIRST END    push the joint against one mechanical stop  -> Enter
-    2. MIDDLE       hold the leg STRAIGHT DOWN               -> Enter
-    3. SECOND END   push it against the other mechanical stop   -> Enter
+    1. FIRST END    against one mechanical stop          -> Enter
+    2. MIDDLE       the whole leg STRAIGHT DOWN          -> Enter
+    3. SECOND END   against the other mechanical stop    -> Enter
 
-Each prompt draws where the leg should be.
+The MIDDLE is the same pose for all three joints: ball of the foot right
+under the hip, seen from behind and from the side. hip_aa and hip_fe read 0
+there; the knee reads params.KNEE_STRAIGHT_DEG, because a bent shin that
+looks straight is that far from the IK's straight (knee axis -> ball in line
+with the thigh).
 
-The MIDDLE is the same pose for all three joints: the WHOLE LEG STRAIGHT
-DOWN, the ball of the foot right under the hip, seen from behind and from
-the side (body level). hip_aa and hip_fe read 0 there. The knee reads
-params.KNEE_STRAIGHT_DEG (+33): the shin looking straight is not what the
-IK calls straight (knee axis -> ball in line with the thigh); measured on
-the robot 2026-12-11, the knee read ~33 deg more bent than it really was.
-The knee's straight pose is ON its open stop, and hip_fe's on its forward
-stop: that is fine, the far end of each gives the direction.
+Solved per joint:
+    CALIB_OFFSETS  from the MIDDLE pose.
+    MOTOR_DIRS     from which way the servo turned to reach each named end,
+                   whose logical sign follows the IK convention, so a servo
+                   with flipped polarity is detected.
 
-What it solves, per joint:
-    CALIB_OFFSETS  from the MIDDLE pose alone (it reads middle_angles there).
-    MOTOR_DIRS     from which way the joint turned to reach each end. The
-                   script names each end ("thigh BACKWARD", ...) and knows its
-                   logical sign from ik_solver's convention, so a servo with
-                   flipped polarity is detected and corrected here.
+The servo is read continuously while the joint moves and every small step is
+added up, so a knee folding 175 deg one way is not mistaken for 185 deg the
+other (two static readings cannot tell them apart). Each joint's stops are reported in logical
+degrees, with a warning when params.SAFE_RANGE_DEG_BY_JOINT_TYPE reaches
+past them or the range crosses the servo's 0/4095 rollover.
 
-Why this can solve direction when qbi_homing_procedure.py cannot: that
-script takes two static readings, and for the knee they are ~180 deg apart,
-where +180 and -180 land on the same raw value. This one READS THE SERVO
-CONTINUOUSLY while you move the joint and adds up every small step, so it
-knows the joint went 175 deg one way and not 185 the other.
-
-It also reports each joint's measured stops in logical degrees, and warns
-when params.SAFE_RANGE_DEG_BY_JOINT_TYPE reaches past them (the gait could
-then drive the joint into its stop) or when the range crosses the servo's
-0/4095 seam (it could not be commanded across it).
-
-The result is printed, saved to qbi.calibration/leg_calibration/<LEG>.json,
-and -- after you confirm, right after each leg -- written into
-qbi/params.py for that leg's joints only, so stopping half-way
-keeps the legs already done. A leg with a silent servo or a failed joint can
-be retried, redone or skipped. --dry-run never writes params.
+The result is saved to qbi/calibration/records/<LEG>.json and, after a y/N
+right after each leg, written into qbi/params.py for that leg only, so
+stopping half-way keeps the legs already done. A silent servo or a failed
+joint offers retry, redo or skip.
 """
 
 import argparse
@@ -58,10 +46,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from qbi import params  # noqa: E402
-from qbi.calibration.solver import raw_deg  # noqa: E402
-from qbi.params import LEFT_LEGS, LEG_NAMES  # noqa: E402
-from qbi import paths
+from qbi import params, paths
+from qbi.calibration.jog import raw_deg, wrap180
+from qbi.params import LEFT_LEGS, LEG_NAMES
 
 RESULTS_DIR = paths.CALIBRATION_RECORDS
 
@@ -70,10 +57,9 @@ GAP_WARN_S = 0.25        # longer than this without a reading: tracking may slip
 MIN_TRAVEL_DEG = 10.0    # an end closer than this to the middle says nothing about direction
 SAFE_MARGIN_DEG = 1.0    # tolerance on "safe range reaches past the stop"
 
-# Each joint's two ends, in the order they are asked for, with the sign the
-# end has in ik_solver's logical frame (left legs; hip_aa flips on the
-# right, because "outward" is -y there -- see qbi_homing_procedure's
-# hardstop_mirrors_between_sides). +0 means "may sit right at zero".
+# Each joint's two ends, in the order they are asked for, with the end's
+# logical sign on a LEFT leg. hip_aa's flips on the right legs, where
+# "outward" is -y (see end_sign).
 JOINT_ENDS = {
     "hip_aa": (("OUTWARD: foot swung away from the body (wide stance)", +1),
                ("INWARD: foot swung under the body (narrow stance)", -1)),
@@ -83,10 +69,7 @@ JOINT_ENDS = {
              ("OPEN: leg STRAIGHT, shin swung back as far as it goes", +1)),
 }
 
-# The MIDDLE is the same pose for all three joints: the WHOLE LEG STRAIGHT
-# DOWN, the ball of the foot right under the hip, seen from behind and from
-# the side. hip_aa and hip_fe read 0 there; the knee reads
-# params.KNEE_STRAIGHT_DEG, not 0 -- see that parameter.
+# How to hold each joint for the MIDDLE (the same straight-down leg).
 ZERO_POSE = {
     "hip_aa": "leg STRAIGHT DOWN: seen from BEHIND, the leg hangs straight down",
     "hip_fe": "leg STRAIGHT DOWN: seen from the SIDE, thigh hanging straight down",
@@ -152,14 +135,9 @@ def drawing(joint_type, stage, leg_index):
     return [head] + [f"{a.ljust(_ART_W + 5)}{n}".rstrip() for a, n in rows]
 
 
-def middle_angles(leg_index=None):
+def middle_angles():
     """[hip_aa, hip_fe, knee] logical angles of the MIDDLE (straight-leg) pose."""
     return [0.0, 0.0, float(params.KNEE_STRAIGHT_DEG)]
-
-
-def wrap_deg(deg):
-    """Into [-180, 180)."""
-    return (deg + 180.0) % 360.0 - 180.0
 
 
 class Unwrapper:
@@ -173,7 +151,7 @@ class Unwrapper:
 
     def update(self, steps):
         now = raw_deg(steps)
-        self.total += wrap_deg(now - self.last)
+        self.total += wrap180(now - self.last)
         self.last = now
         return self.total
 
@@ -246,8 +224,8 @@ def solve_joint(joint_type, leg_index, zero_steps, travel_1, travel_2, middle_de
                         f"measured stops {lo_stop:.1f}..{hi_stop:.1f}: the gait "
                         "can drive this joint into its stop")
 
-    # Commanded steps are CENTER + (offset + logical*dir) * k, with no wrap:
-    # every pose between the stops must map inside the servo's 0..4095.
+    # Commands are not wrapped: every pose between the stops must map inside
+    # the servo's 0..4095.
     raw_ends = (raw_mid + travel_1, raw_mid + travel_2)
     if any(r < -180.0 or r >= 180.0 for r in raw_ends):
         warnings.append("the joint's range crosses the servo's 0/4095 seam "
@@ -304,7 +282,7 @@ def calibrate_joint(bus, leg, j):
     while first is None:
         first = _read_steps(bus, servo_id)
     tracker = Unwrapper(first)
-    middle = middle_angles(leg)[j]
+    middle = middle_angles()[j]
     gaps = []
     _show(drawing(joint_type, 0, leg))
     _, at_1, g = _wait_tracking(bus, servo_id, tracker,
@@ -492,7 +470,7 @@ def main(argv=None):
     finally:
         bus.close()
     print(f"\nFinished: {', '.join(done) or 'no legs'}. "
-          "Check with: python3 -m qbi.monitor.qbi_servo_status --once")
+          "Check with: python3 -m qbi.calibration.jog")
     return 0
 
 

@@ -8,8 +8,7 @@ is odd while a write is in progress) so a reader never sees half an update.
 `bus_owner` -- written ONLY by the process that holds the servo bus, read by
 the daemon after it asks for a stop. Small JSON, replaced atomically
 (write a temp file, rename), so it is readable with `cat` and a reader never
-sees half a file. It changes only on open, close and each runstop, so the
-rename's cost is irrelevant.
+sees half a file. It changes only on open, close and each runstop.
 
 One writer per file, so there is no locking anywhere.
 
@@ -156,10 +155,9 @@ class RunstopStateReader:
 
     REOPEN_EVERY_S = 0.2
 
-    def __init__(self, directory=None, clock_ns=time.monotonic_ns,
-                 lease_s=rp.LEASE_S):
+    def __init__(self, directory=None, clock_ns=time.monotonic_ns):
         self.clock_ns = clock_ns
-        self.lease_s = lease_s
+        self.lease_s = rp.LEASE_S
         self.path = state_path(directory)
         self._mm = None
         self._ino = None

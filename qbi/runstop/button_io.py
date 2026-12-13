@@ -22,15 +22,14 @@ RELEASE = "release"
 
 
 class ButtonInput:
-    def __init__(self, events, gpio=rp.BUTTON_INT_GPIO,
-                 chip=rp.BUTTON_GPIO_CHIP, debounce_us=rp.BUTTON_DEBOUNCE_US):
-        """`events` is a queue.Queue that receives (PRESS|RELEASE, t)."""
+    def __init__(self):
         import lgpio
         self._lgpio = lgpio
-        self.events = events
-        self.gpio = gpio
-        self.chip = chip
-        self.debounce_us = debounce_us
+        # A queue.Queue receiving (PRESS|RELEASE, t); the daemon sets it.
+        self.events = None
+        self.gpio = rp.BUTTON_INT_GPIO
+        self.chip = rp.BUTTON_GPIO_CHIP
+        self.debounce_us = rp.BUTTON_DEBOUNCE_US
         self._handle = None
         self._callback = None
 
@@ -71,11 +70,10 @@ class ButtonInput:
 class ButtonLed:
     SYSFS_ROOT = "/sys/class/leds"
 
-    def __init__(self, name=rp.LED_SYSFS_NAME, gpio=rp.BUTTON_LED_GPIO,
-                 chip=rp.BUTTON_GPIO_CHIP, sysfs_root=None):
-        self.path = os.path.join(sysfs_root or self.SYSFS_ROOT, name)
-        self.gpio = gpio
-        self.chip = chip
+    def __init__(self):
+        self.path = os.path.join(self.SYSFS_ROOT, rp.LED_SYSFS_NAME)
+        self.gpio = rp.BUTTON_LED_GPIO
+        self.chip = rp.BUTTON_GPIO_CHIP
         self.mode = "sysfs" if os.path.isdir(self.path) else "gpio"
         self.pattern = None
         self._lgpio = None

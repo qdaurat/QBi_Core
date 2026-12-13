@@ -1,54 +1,44 @@
 #!/usr/bin/env python3
-"""Set the hip_fe and knee zeros from ONE known pose: the full crouch.
+"""Set the hip_fe and knee zeros from one known pose: the full crouch.
 
-    python3 qbi.calibration/qbi_zero_from_pose.py --dry-run      # read and show, change nothing
-    python3 qbi.calibration/qbi_zero_from_pose.py                # ... then write after y/N
-    python3 qbi.calibration/qbi_zero_from_pose.py --legs FL RL
+    python3 -m qbi.calibration.zero_from_pose --dry-run      # read and show, change nothing
+    python3 -m qbi.calibration.zero_from_pose                # ... then write after y/N
+    python3 -m qbi.calibration.zero_from_pose --legs FL RL
 
 Put the robot in the reference pose first (torque off, by hand):
 
     every THIGH horizontal, pointing straight BACK      hip_fe = +90 deg
     every KNEE fully folded, shin flat along the thigh  knee   = -180 deg
 
-The script reads where each servo is and moves ONLY the zero (the offset in
-CALIB_OFFSETS) so that this pose reads +90 / -180. Direction (MOTOR_DIRS) and
-the measured range are kept: the stops recorded by qbi_leg_calibration.py are
-shifted by the same amount, so qbi.calibration/leg_calibration/<LEG>.json stays valid
-for the jog screen and the poser. hip_aa is not touched -- in this pose the
-folded leg lies along the hip_aa axis, so the pose says nothing about it.
+The servos are only read, never written. Only the zero (CALIB_OFFSETS) moves,
+so that this pose reads +90 / -180; MOTOR_DIRS is kept, and the stops in the
+calibration records are shifted by the same amount so the jog screen and the
+poser stay valid. hip_aa is untouched: in this pose the folded leg lies along
+its axis, so the pose says nothing about it.
 
-Why this is enough: the IK needs to know where "straight" is on each joint.
-Range and direction came out right in the 2026-12-11 calibration, but its
-zero was taken halfway between the stops. One recognisable pose fixes that.
-
-Checks printed for each joint, so a wrong pose is caught before writing:
-  * the knee should sit ON its folded stop, and its travel of ~180 deg puts
-    the other stop at ~0 (the straight leg);
-  * the thigh should sit near its backward stop, the forward stop near 0.
+Use it when range and direction are right but the zero is not: one
+recognisable pose fixes the zero. Checks printed per joint catch a wrong pose
+before writing: the knee should sit ON its folded stop with the other stop
+near 0 (the straight leg), the thigh near its backward stop with the forward
+stop near 0.
 """
 
 import argparse
 import json
 import sys
-from pathlib import Path
 
-from qbi import params  # noqa: E402
-from qbi.calibration.solver import raw_deg  # noqa: E402
-from qbi.calibration.leg_calibration import write_params  # noqa: E402
-from qbi.calibration.jog import RECORDS, to_logical, zero_shift  # noqa: E402
+from qbi import params
+from qbi.calibration.jog import RECORDS, raw_deg, to_logical, wrap180, zero_shift
+from qbi.calibration.leg_calibration import write_params
 
 HIP_FE, KNEE = 1, 2
 REFERENCE = {HIP_FE: 90.0, KNEE: -180.0}
 WARN_FROM_STOP_DEG = 10.0     # pose this far from the expected stop: say so
 
 
-def wrap180(deg):
-    return (deg + 180.0) % 360.0 - 180.0
-
-
 def unwrap_near(value, lo, hi):
-    """value, +-360, whichever is closest to the range lo..hi (the servo
-    reports across its 0/4095 seam as a jump of 360)."""
+    """value or value +-360, whichever is nearest the middle of lo..hi (a
+    reading across the servo's 0/4095 rollover jumps by 360)."""
     mid = (lo + hi) / 2.0
     return min((value + k * 360.0 for k in (-1, 0, 1)), key=lambda v: abs(v - mid))
 
@@ -172,9 +162,9 @@ def main(argv=None):
                         rj["knee_straight_deg"] = zero_shift(i)
                     rj.setdefault("notes", []).append(
                         f"zero moved by {plan[i]['shift']:+.1f} deg from the crouch pose "
-                        f"(qbi_zero_from_pose, hip_fe {args.hip_fe:+.0f} / knee {args.knee:+.0f})")
+                        f"(zero_from_pose, hip_fe {args.hip_fe:+.0f} / knee {args.knee:+.0f})")
             (RECORDS / f"{params.LEG_NAMES[leg]}.json").write_text(json.dumps(rec, indent=2) + "\n")
-    print("Written. Check: python3 qbi.calibration/qbi_jog_joint.py --legs FL  (straight leg = knee 0)")
+    print("Written. Check: python3 -m qbi.calibration.jog --legs FL  (straight leg = knee 0)")
     return 0
 
 

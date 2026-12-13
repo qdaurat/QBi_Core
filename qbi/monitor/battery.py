@@ -1,24 +1,13 @@
 """Battery state of charge, thresholds, and the low-battery policy.
 
-There is no dedicated battery sense line on QBi, so we read the supply
-voltage the servos report and treat it as a pack proxy. That's the number
-that actually matters for brownouts -- it's what the actuators see -- but it
-SAGS UNDER LOAD. A hard trot can pull the reading down a few tenths of a
-volt with a perfectly healthy pack, which is why every threshold here has to
-be confirmed across several consecutive reads before it counts.
+The pack voltage is read from a servo (its supply voltage), which is what the
+actuators actually see but SAGS UNDER LOAD: a hard trot pulls it down a few
+tenths of a volt on a healthy pack. So bad news must be confirmed over
+several consecutive reads before it counts.
 
-2S LiPo, 7.4V nominal:
-    8.4  full
-    7.4  nominal
-    6.8  land it
-    6.4  critical -- stop
-    6.0  cell damage
-
-The critical action is deliberately TERMINAL. Everything else in the safety
-system retries after a minute; battery does not, because "wait and try
-again" on a flat pack means waking up, browning out, and shutting down in a
-loop that drags the cells below 6.0V overnight. A flat battery is not a
-transient fault -- it needs a human with a charger.
+2S LiPo: 8.4 V full, 7.4 V nominal, 6.0 V cell damage. Warn at 20 %, halt
+at 10 %. Critical is TERMINAL: retrying on a flat pack browns out and
+restarts in a loop that drags the cells below 6.0 V.
 """
 
 import time
@@ -27,12 +16,8 @@ from enum import Enum
 
 FULL_V = 8.4
 NOMINAL_V = 7.4
-LOW_V = 6.8
-CRITICAL_V = 6.4
 DAMAGE_V = 6.0
 
-# The percentages the user cares about. Voltage equivalents are derived from
-# the linear model below, so changing the model moves both together.
 LOW_PERCENT = 20.0
 CRITICAL_PERCENT = 10.0
 
@@ -50,19 +35,16 @@ class BatteryReading:
     voltage: float = 0.0
     percent: float = 0.0
     level: BatteryLevel = BatteryLevel.UNKNOWN
-    # True only on the tick a level is first confirmed, so callers announce
-    # once instead of every poll.
+    # True only on the read that confirms a new level, so callers announce
+    # it once.
     changed: bool = False
-    confirmations: int = 0
 
 
 def percent_from_voltage(voltage):
-    """State of charge, 0-100.
+    """State of charge, 0-100: a straight line from DAMAGE_V to FULL_V.
 
-    A straight line from the damage point to full. Wrong in detail -- a LiPo
-    discharge curve is flat through the middle -- but this only has to decide
-    'warn' and 'stop', and a linear model is honest about being approximate
-    in a way a fake curve wouldn't be.
+    Wrong in detail (a LiPo curve is flat in the middle), but it only has to
+    decide 'warn' and 'stop'.
     """
     if voltage is None:
         return 0.0
@@ -73,20 +55,6 @@ def percent_from_voltage(voltage):
 def voltage_from_percent(percent):
     """Inverse of percent_from_voltage, for expressing the % thresholds in V."""
     return DAMAGE_V + (percent / 100.0) * (FULL_V - DAMAGE_V)
-
-
-def level_from_percent(percent):
-    if percent <= CRITICAL_PERCENT:
-        return BatteryLevel.CRITICAL
-    if percent <= LOW_PERCENT:
-        return BatteryLevel.LOW
-    if percent_to_voltage_ok(percent):
-        return BatteryLevel.GOOD
-    return BatteryLevel.OK
-
-
-def percent_to_voltage_ok(percent):
-    return voltage_from_percent(percent) >= NOMINAL_V
 
 
 def describe(level):
@@ -105,21 +73,16 @@ def bar(percent, width=14):
 
 
 class BatteryMonitor:
-    """Polls the pack on a slow schedule and applies the low-battery policy.
+    """Polls the pack every `interval_s` and applies the low-battery policy.
 
-    Reading the battery means reading a servo, which means owning the serial
-    port -- so this necessarily lives inside the controller process rather
-    than as a separate daemon.
+    Reading it means reading a servo, so this lives in the process that owns
+    the bus.
     """
 
-    def __init__(self, interval_s=180.0, confirmations=3,
-                 low_percent=LOW_PERCENT, critical_percent=CRITICAL_PERCENT):
+    def __init__(self, interval_s=180.0, confirmations=3):
         self.interval_s = interval_s
-        # Consecutive reads required before acting, so voltage sag during a
-        # hard trot can't fake a flat battery.
+        # Consecutive bad reads required before acting.
         self.confirmations = confirmations
-        self.low_percent = low_percent
-        self.critical_percent = critical_percent
 
         self.level = BatteryLevel.UNKNOWN
         self.voltage = None
@@ -135,14 +98,7 @@ class BatteryMonitor:
         return self._last_poll is None or (now - self._last_poll) >= self.interval_s
 
     def poll(self, driver, now=None):
-        """Read the pack if due. Returns a BatteryReading, or None if not due.
-
-        Confirmation is deliberately consecutive-read based rather than
-        time based: at a 3-minute interval, requiring 3 confirmations means
-        a genuine critical takes ~9 minutes to act on, which is far too slow.
-        So a CRITICAL reading polls again promptly instead of waiting out the
-        full interval -- see the interval shrink below.
-        """
+        """Read the pack if due. Returns a BatteryReading, or None if not due."""
         now = now if now is not None else time.monotonic()
         if not self.due(now):
             return None
@@ -152,8 +108,7 @@ class BatteryMonitor:
         return self.submit(voltage, now)
 
     def submit(self, voltage, now=None):
-        """Feed a voltage reading directly. Separated from poll() so tests
-        can drive the policy without a servo bus."""
+        """Apply the policy to one voltage reading (None = no reply)."""
         now = now if now is not None else time.monotonic()
 
         if voltage is None:
@@ -171,25 +126,24 @@ class BatteryMonitor:
             self._pending_count = 1
 
         changed = False
-        # Improving state needs no confirmation -- only acting on BAD news
-        # requires evidence. Recovering quickly is always safe.
+        # Only bad news needs confirming; believing an improvement is safe.
         needed = self.confirmations if _is_worse(observed, self.level) else 1
         if self._pending_count >= needed and observed is not self.level:
             self.level = observed
             changed = True
 
-        # Once things look bad, stop waiting three minutes between reads.
+        # Once LOW or CRITICAL, re-read every 10 s rather than every
+        # interval, so confirmations take seconds, not 3 x 3 minutes.
         if self.level in (BatteryLevel.LOW, BatteryLevel.CRITICAL):
             self._last_poll = now - self.interval_s + 10.0
 
         return BatteryReading(voltage=voltage, percent=self.percent,
-                              level=self.level, changed=changed,
-                              confirmations=self._pending_count)
+                              level=self.level, changed=changed)
 
     def _classify(self, percent):
-        if percent <= self.critical_percent:
+        if percent <= CRITICAL_PERCENT:
             return BatteryLevel.CRITICAL
-        if percent <= self.low_percent:
+        if percent <= LOW_PERCENT:
             return BatteryLevel.LOW
         if self.voltage is not None and self.voltage >= NOMINAL_V:
             return BatteryLevel.GOOD

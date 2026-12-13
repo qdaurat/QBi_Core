@@ -1,7 +1,4 @@
-#!/usr/bin/env python3
-"""qbi.eyes checks. No panel, no I2C.
-
-    python3 qbi_dev_tests/test_eyes.py
+"""qbi.eyes and the eyes apps. No panel, no I2C.
 
 What is pinned: the pixel -> chip-byte packing (get it wrong and the eye is
 scrambled, not just rotated); the gaze sign (+x is the ROBOT's left, so both
@@ -10,25 +7,26 @@ does not; that resting eyes send nothing over I2C; and that every mood and
 gesture is reachable from the CLI and the socket.
 """
 
+import json
 import os
 import random
-import sys
+import threading
 import time
+import urllib.request
 from dataclasses import replace
-from pathlib import Path
+from http.server import ThreadingHTTPServer
 
-
+import qbi.apps.eyes as eyes_app
+from qbi import params
+from qbi.apps.eyes_gui import command_for, make_handler
 from qbi.eyes.animator import EyeAnimator
 from qbi.eyes.command_link import CommandServer, EyesClient
 from qbi.eyes.eye_shape import FIELDS, SIDES, EyeShape
 from qbi.eyes.gestures import GESTURES, duration
 from qbi.eyes.idle_life import BLINK_EVERY_S
 from qbi.eyes.moods import MOODS, mood_eyes
-from qbi.apps.eyes import build_parser
 from qbi.eyes.renderer import CX, CY, W, render
 from qbi.eyes.ssd1306 import SSD1306, dirty_windows, pack
-import qbi.apps.eyes as eyes_main
-from qbi import params
 
 GAZES = [(x, y) for x in (-1, 0, 1) for y in (-1, 0, 1)]
 
@@ -241,7 +239,7 @@ def test_only_what_changed_is_sent():
 
 
 def test_every_mood_and_gesture_is_on_the_cli():
-    parser = build_parser()
+    parser = eyes_app.build_parser()
     for name in MOODS:
         assert parser.parse_args([f"--{name}"]).mood == name
     assert parser.parse_args(["--play", *GESTURES]).play == list(GESTURES)
@@ -261,15 +259,15 @@ def test_a_command_reaches_the_running_eyes():
 
 
 def test_each_eye_has_its_own_phat_bus():
-    """QBi_PHAT V0: left eye J10 -> i2c-0, right eye J11 -> i2c-3, both at
-    the factory 0x3C. Bus 1 is the IMU's and the INA226's."""
+    """Left eye J10 -> i2c-0, right eye J11 -> i2c-3, both at the factory
+    0x3C. Bus 1 is the IMU's and the INA226's."""
     left, right = params.EYES_PANELS["left"], params.EYES_PANELS["right"]
     assert (left["bus"], left["address"]) == (0, 0x3C), left
     assert (right["bus"], right["address"]) == (3, 0x3C), right
     assert 1 not in (left["bus"], right["bus"]), "bus 1 is the IMU's"
 
 
-def test_each_panel_opens_on_its_own_bus():
+def test_each_panel_opens_on_its_own_bus(monkeypatch):
     opened = []
 
     class Recorder:
@@ -277,13 +275,8 @@ def test_each_panel_opens_on_its_own_bus():
             opened.append((bus, address, pins))
             self.available = True
 
-    real = eyes_main.SSD1306
-    eyes_main.SSD1306 = Recorder
-    try:
-        args = build_parser().parse_args([])
-        panels = eyes_main._open_panels(args)
-    finally:
-        eyes_main.SSD1306 = real
+    monkeypatch.setattr(eyes_app, "SSD1306", Recorder)
+    panels = eyes_app._open_panels(eyes_app.build_parser().parse_args([]))
     want = sorted((c["bus"], c["address"], c["pins"])
                   for c in params.EYES_PANELS.values())
     assert sorted(opened) == want, opened
@@ -298,9 +291,6 @@ def test_a_missing_panel_or_bus_does_not_raise():
 
 
 def test_gui_turns_page_requests_into_eyes_commands_and_nothing_else():
-    from qbi.apps.eyes_gui import command_for
-    from qbi.eyes.moods import MOODS
-    from qbi.eyes.gestures import GESTURES
     for m in MOODS:
         assert command_for({"mood": m}) == m
     for g in GESTURES:
@@ -314,15 +304,10 @@ def test_gui_turns_page_requests_into_eyes_commands_and_nothing_else():
 
 
 def test_gui_http_sends_through_the_client_and_reports_no_eyes():
-    import json as _json
-    import threading
-    import urllib.request
-    from http.server import ThreadingHTTPServer
-    from qbi.apps.eyes_gui import make_handler
-
     class FakeClient:
         def __init__(self):
             self.sent, self.up = [], True
+
         def send(self, line):
             self.sent.append(line)
             return self.up
@@ -332,8 +317,9 @@ def test_gui_http_sends_through_the_client_and_reports_no_eyes():
     url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         def post(body):
-            req = urllib.request.Request(url + "/api/cmd", data=_json.dumps(body).encode(), method="POST")
-            return _json.loads(urllib.request.urlopen(req, timeout=5).read())
+            req = urllib.request.Request(url + "/api/cmd", method="POST",
+                                         data=json.dumps(body).encode())
+            return json.loads(urllib.request.urlopen(req, timeout=5).read())
         assert "QBi eyes" in urllib.request.urlopen(url + "/", timeout=5).read().decode()
         assert post({"mood": "happy"}) == {"ok": True, "command": "happy"}
         assert post({"mood": "nope"})["ok"] is False

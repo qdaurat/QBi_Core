@@ -1,10 +1,8 @@
 """Minimal MJPEG-over-HTTP server for watching frames from another machine.
 
-The Pi is normally headless over SSH, so cv2.imshow has nowhere to draw.
-This serves whatever frame was last published to any browser on the LAN.
-
-Uses only the standard library -- no Flask -- so viewing a camera feed never
-pulls a web framework into the robot's dependency set.
+The Pi runs headless over SSH, so cv2.imshow has nowhere to draw; this
+serves the last published frame to any browser on the LAN. Standard library
+only, so a camera view never pulls a web framework onto the robot.
 """
 
 import threading
@@ -13,62 +11,48 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 
-DEFAULT_PORT = 8080
 BOUNDARY = "qbiframe"
-# Channel name used when a caller doesn't ask for one -- keeps the
-# single-image API unchanged for the camera and behaviour streams.
-DEFAULT_CHANNEL = "view"
+JPEG_QUALITY = 80
 
 
 class MJPEGServer:
     """Serves the most recently published frame as an MJPEG stream.
 
-        server = MJPEGServer()
+        server = MJPEGServer(port=8080, title="QBi")
         server.start()
-        server.publish(frame)   # call as often as you like
+        server.publish(frame)   # as often as you like
         server.stop()
     """
 
-    def __init__(self, port=DEFAULT_PORT, title="QBi", quality=80,
-                 host="0.0.0.0", channels=None):
+    def __init__(self, port=8080, title="QBi"):
         self.port = port
-        self.host = host
         self.title = title
-        self.quality = quality
-        # Named panels shown side by side on the index page, each its own
-        # independent stream. None keeps the original single-image behaviour;
-        # the servo-effort plots use one channel per leg so the browser shows
-        # four separate views rather than one stitched image.
-        self.channels = list(channels) if channels else [DEFAULT_CHANNEL]
-
-        self._jpeg = {name: None for name in self.channels}
-        self._frame_id = {name: 0 for name in self.channels}
+        self._jpeg = None
+        self._frame_id = 0
         self._lock = threading.Condition()
         self._httpd = None
         self._thread = None
         self._clients = 0
 
-    # -- publishing --------------------------------------------------------
-
-    def publish(self, frame, channel=DEFAULT_CHANNEL):
-        """Make `frame` the current image for `channel`. Encoding is skipped
-        when nobody is watching, so an unattended run costs nothing."""
-        if self._clients == 0 or channel not in self._jpeg:
+    def publish(self, frame):
+        """Make `frame` the current image. Skips the JPEG encode when nobody
+        is watching, so an unattended run costs nothing."""
+        if self._clients == 0:
             return
         ok, buf = cv2.imencode(".jpg", frame,
-                               [int(cv2.IMWRITE_JPEG_QUALITY), self.quality])
+                               [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
         if not ok:
             return
         with self._lock:
-            self._jpeg[channel] = buf.tobytes()
-            self._frame_id[channel] += 1
+            self._jpeg = buf.tobytes()
+            self._frame_id += 1
             self._lock.notify_all()
 
-    def _wait_for_frame(self, channel, last_id, timeout=5.0):
+    def _wait_for_frame(self, last_id, timeout=5.0):
         with self._lock:
-            if self._frame_id.get(channel, 0) == last_id:
+            if self._frame_id == last_id:
                 self._lock.wait(timeout)
-            return self._jpeg.get(channel), self._frame_id.get(channel, 0)
+            return self._jpeg, self._frame_id
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -82,28 +66,20 @@ class MJPEGServer:
                 path = self.path.split("?")[0]
                 if path in ("/", "/index.html"):
                     self._serve_page()
-                elif path.endswith("/stream.mjpg"):
-                    name = path[1:-len("/stream.mjpg")] or DEFAULT_CHANNEL
-                    if name in server._jpeg:
-                        self._serve_stream(name)
-                    else:
-                        self.send_error(404)
+                elif path == "/stream.mjpg":
+                    self._serve_stream()
                 else:
                     self.send_error(404)
 
             def _serve_page(self):
-                panels = "\n".join(
-                    f'<figure><figcaption>{name}</figcaption>'
-                    f'<img src="/{name}/stream.mjpg" alt="{name}"></figure>'
-                    for name in server.channels)
-                body = _PAGE.format(title=server.title, panels=panels).encode()
+                body = _PAGE.format(title=server.title).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
-            def _serve_stream(self, channel=DEFAULT_CHANNEL):
+            def _serve_stream(self):
                 self.send_response(200)
                 self.send_header("Age", "0")
                 self.send_header("Cache-Control", "no-cache, private")
@@ -116,7 +92,7 @@ class MJPEGServer:
                 last_id = -1
                 try:
                     while True:
-                        jpeg, last_id = server._wait_for_frame(channel, last_id)
+                        jpeg, last_id = server._wait_for_frame(last_id)
                         if jpeg is None:
                             time.sleep(0.05)
                             continue
@@ -132,9 +108,9 @@ class MJPEGServer:
                     server._clients -= 1
 
             def log_message(self, *args):
-                pass  # keep the console clean for robot output
+                pass  # keep the console for robot output
 
-        self._httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        self._httpd = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
@@ -149,17 +125,6 @@ class MJPEGServer:
             self._thread.join(timeout=2.0)
             self._thread = None
 
-    def __enter__(self):
-        return self.start()
-
-    def __exit__(self, exc_type, exc, tb):
-        self.stop()
-        return False
-
-    @property
-    def viewers(self):
-        return self._clients
-
 
 _PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>{title}</title>
@@ -167,12 +132,9 @@ _PAGE = """<!doctype html>
   body {{ margin:0; background:#111; color:#eee;
          font:14px system-ui,sans-serif; text-align:center; }}
   h1 {{ font-size:15px; font-weight:500; padding:10px; margin:0; opacity:.7; }}
-  main {{ display:flex; flex-wrap:wrap; justify-content:center; gap:6px; }}
-  figure {{ margin:0; }}
-  figcaption {{ font-size:12px; opacity:.6; padding:2px; }}
   img {{ max-width:100%; height:auto; }}
 </style></head>
-<body><h1>{title}</h1><main>
-{panels}
-</main></body></html>
+<body><h1>{title}</h1>
+<img src="/stream.mjpg" alt="{title}">
+</body></html>
 """

@@ -1,14 +1,11 @@
 """Single-target person tracker.
 
-QBi follows one person, so this deliberately does NOT implement general
-multi-object tracking. It picks a target and sticks with it:
-
-  - Acquire the largest detection (nearest person).
-  - On later frames, prefer whichever detection is closest to where the
-    target was, so a second person walking through frame doesn't steal the
-    lock just by being bigger.
-  - Keep reporting the target for `patience` frames after it disappears, so
-    a brief occlusion doesn't make the robot give up and start scanning.
+QBi follows one person, so this is deliberately not multi-object tracking:
+  - acquire the largest detection (the nearest person);
+  - afterwards prefer the detection nearest the target's last position, so a
+    bigger passer-by cannot steal the lock;
+  - keep reporting the target for `patience` frames after it disappears, so a
+    brief occlusion does not send the robot back to searching.
 """
 
 import math
@@ -27,22 +24,11 @@ class PersonTracker:
 
         self.target = None
         self.frames_lost = 0
-        self.frames_held = 0
         self._last_center = None
-
-    @property
-    def has_target(self):
-        return self.target is not None
-
-    @property
-    def is_coasting(self):
-        """True when reporting a target we haven't actually seen this frame."""
-        return self.target is not None and self.frames_lost > 0
 
     def reset(self):
         self.target = None
         self.frames_lost = 0
-        self.frames_held = 0
         self._last_center = None
 
     def update(self, detections, frame_width):
@@ -55,14 +41,12 @@ class PersonTracker:
         chosen = (self._closest_to_last(candidates, frame_width)
                   if self._last_center is not None else None)
         if chosen is None:
-            # No lock yet, or the previous target is nowhere near anything we
-            # can see -- (re)acquire on size, i.e. the nearest person.
+            # No lock, or nothing near the last target: take the nearest person.
             chosen = max(candidates, key=lambda d: d.area)
 
         self.target = chosen
         self._last_center = chosen.center
         self.frames_lost = 0
-        self.frames_held += 1
         return self.target
 
     def _closest_to_last(self, candidates, frame_width):

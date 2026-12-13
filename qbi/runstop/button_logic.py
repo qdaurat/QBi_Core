@@ -1,6 +1,5 @@
 """The button's meaning, as a pure state machine. No I/O, no clock of its own:
-it is fed edges and the time, and answers with actions. Tested with a fake
-clock in qbi_dev_tests/test_runstop.py.
+it is fed edges and the time, and answers with actions.
 
     press (board on, running)    -> "stop"       at once, on the press itself
     short re-press while stopped -> "resume"     on release, if < RESUME_MAX_PRESS_S
@@ -36,9 +35,6 @@ class ButtonLogic:
     def start(self, held):
         """Call once with the line's level at startup (held = pressed now)."""
         self._ignore_until_release = bool(held)
-
-    def held_for(self, now):
-        return None if self._pressed_at is None else now - self._pressed_at
 
     def press(self, now):
         if self.shutting_down or self._ignore_until_release:
@@ -77,7 +73,7 @@ class ButtonLogic:
             return [RESUME]
         return []
 
-    # -- software requests (qbi_runstop --trigger / --clear) --------------------
+    # -- software requests (daemon --trigger / --clear) --------------------------
 
     def software_stop(self):
         if self.shutting_down or self.stopped:

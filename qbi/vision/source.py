@@ -1,15 +1,11 @@
 """Background vision thread shared by the behaviors.
 
-The gait loop must tick at a steady 50Hz, but YOLO inference on a Pi 5 takes
-100ms+. Running them in the same loop would drag the gait down to detection
-speed and make the robot lurch. So detection runs in its own thread and the
-gait loop reads whatever the latest answer was -- non-blocking, always.
-
-Consumers get a TargetBearing (or None) plus how stale it is, so a behavior
-can decide for itself when to stop trusting an old sighting.
+YOLO on a Pi 5 takes 100 ms+, and the gait loop must tick at a steady 50 Hz,
+so camera + detector + tracker run on their own thread and the gait loop
+reads the latest answer without ever blocking. Consumers get a TargetBearing
+(or None) plus its age, and decide for themselves when a sighting is stale.
 """
 
-from qbi import params
 import threading
 import time
 
@@ -22,19 +18,13 @@ from qbi.vision.tracker import PersonTracker
 class VisionSource:
     """Camera + detector + tracker running on their own thread."""
 
-    def __init__(self, rate_hz=8.0, width=1280, height=720, fps=30,
-                 rotate=None, imgsz=320, conf=0.4, threads=2,
-                 annotate=False, verbose=True):
+    def __init__(self, rate_hz=8.0, annotate=False, verbose=True):
         self.rate_hz = rate_hz
         self.annotate = annotate
         self.verbose = verbose
 
-        if rotate is None:
-            rotate = params.CAMERA_ROTATE_DEG
-        self.camera = Camera(width=width, height=height, fps=fps,
-                             rotate=rotate, verbose=verbose)
-        self.detector = PersonDetector(confidence=conf, image_size=imgsz,
-                                       threads=threads, verbose=verbose)
+        self.camera = Camera(verbose=verbose)
+        self.detector = PersonDetector(verbose=verbose)
         self.tracker = PersonTracker()
         self.geometry = None
 
@@ -45,7 +35,6 @@ class VisionSource:
         self._lock = threading.Lock()
         self._running = False
         self._thread = None
-        self._updates = 0
 
     @property
     def available(self):
@@ -78,13 +67,6 @@ class VisionSource:
             self._thread = None
         self.camera.close()
 
-    def __enter__(self):
-        return self.start()
-
-    def __exit__(self, exc_type, exc, tb):
-        self.stop()
-        return False
-
     # -- detection thread --------------------------------------------------
 
     def _loop(self):
@@ -111,7 +93,6 @@ class VisionSource:
                 self._bearing = bearing
                 self._bearing_time = time.monotonic()
                 self._detection_count = len(detections)
-                self._updates += 1
                 if annotated is not None:
                     self._annotated = annotated
 
@@ -124,7 +105,7 @@ class VisionSource:
 
     def _hud(self, detections, bearing):
         lines = [f"people: {len(detections)}   "
-                 f"infer: {self.detector.stats['avg_ms']:.0f}ms"]
+                 f"infer: {self.detector.avg_ms:.0f}ms"]
         if bearing:
             lines.append(f"bearing {bearing.bearing_deg:+.1f}deg  "
                          f"close {bearing.closeness:.2f}")
@@ -144,9 +125,3 @@ class VisionSource:
     def annotated_frame(self):
         with self._lock:
             return self._annotated
-
-    @property
-    def stats(self):
-        with self._lock:
-            updates = self._updates
-        return {"updates": updates, **self.detector.stats}

@@ -7,17 +7,17 @@ ProtocolPacketHandler as its `gate`. From then on:
 * **Every packet** asks `check()`. While torque is allowed it costs one mmap
   read. The first packet after the daemon says stop (or after its lease
   lapses) latches the guard, sends the torque-off right there, and is itself
-  dropped unless it is harmless (runstop_gate).
+  dropped unless it is harmless (qbi.runstop.gate).
 
 * **A watcher thread** polls the daemon every 5 ms, so a process that is NOT
-  writing -- a bench script waiting at input() with torque on -- still goes
-  limp, and the daemon gets its acknowledgement within a few ms. Without it
-  the daemon would have to kill every idle script.
+  writing -- a script waiting at input() with torque on -- still goes limp,
+  and the daemon gets its acknowledgement within a few ms instead of having
+  to kill every idle script.
 
 * **The latch never clears by itself.** When the daemon says RUN again the
-  gate stays shut until the application calls `resume()` (ServoDriver.
-  resume_after_runstop). Only code that knows where the robot is can bring
-  torque back without a snap; a script that never asks stays limp.
+  gate stays shut until the application calls `resume()` (via
+  ServoDriver.resume_after_runstop). Only code that knows where the robot is
+  can bring torque back without a snap; a script that never asks stays limp.
 
 Lock order: the port's RLock is the only lock. Both the caller of check()
 (already inside the port lock) and the watcher (which takes it) serialise on
@@ -56,9 +56,11 @@ def bypass_banner(where=""):
 
 
 class RunstopGuard:
+    """The gate ProtocolPacketHandler asks before every packet, plus the
+    watcher thread that makes an idle bus owner comply."""
+
     def __init__(self, protocol, port_name, servo_ids=(), directory=None,
-                 reader=None, verbose=True, watch_period_s=rp.WATCH_PERIOD_S,
-                 repeats=rp.TORQUE_OFF_REPEATS):
+                 reader=None, verbose=True):
         self.protocol = protocol
         self.port_name = str(port_name)
         self.servo_ids = list(servo_ids)
@@ -66,12 +68,11 @@ class RunstopGuard:
         self.reader = reader if reader is not None else RunstopStateReader(
             directory)
         self.verbose = verbose
-        self.watch_period_s = watch_period_s
-        self.repeats = repeats
+        self.watch_period_s = rp.WATCH_PERIOD_S
+        self.repeats = rp.TORQUE_OFF_REPEATS
 
         self.latched = True
         self.reason = "not started"
-        self.dropped = 0
         self.last_torque_off_verified = None
         self._acked_seq = None
         self._warned_drop = False
@@ -125,7 +126,6 @@ class RunstopGuard:
             self._engage(why)
         if allowed_while_stopped(instruction, params):
             return True
-        self.dropped += 1
         if not self._warned_drop:
             self._warned_drop = True
             self._say(f"servo writes dropped while stopped ({self.reason})")

@@ -6,10 +6,9 @@ make them look anywhere.
     python3 -m qbi.apps.eyes_gui --port 8090
     python3 -m qbi.apps.eyes_gui --no-start # only talk to eyes already running
 
-It sends the same one-line commands any behavior sends (qbi.eyes.EyesClient),
-so what works here works from code. If no eyes are running it starts
-`python3 -m qbi.apps.eyes` itself, and stops it again on exit (the
-panels then switch off). Eyes that were already running are left alone.
+It sends the same one-line commands any behavior sends (EyesClient), so what
+works here works from code. If no eyes are running it starts them itself and
+stops them again on exit; eyes that were already running are left alone.
 
 The look pad is drawn as you FACE the robot: right on the pad = your right
 = the robot's LEFT = +x, the eyes' own convention. No login: anyone who can

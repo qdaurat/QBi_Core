@@ -10,16 +10,18 @@
     hold ~5.3 s           hardware force-off by the LTC2955, whatever runs.
 
 Torque needs this daemon: the bus layer (RunstopGuard, inside whatever
-script owns the servos) allows position writes only while this process is
+process owns the servos) allows position writes only while this process is
 alive, renewing its heartbeat, and says RUN. Stop it and every servo goes
-limp within LEASE_S.
+limp within LEASE_S. Set QBI_NO_RUNSTOP=1 to bypass it for bench work.
 
 Usage (from the repo root):
-    sudo python3 -m qbi.runstop.daemon            # run in the foreground
-    sudo python3 -m qbi.runstop.daemon --install  # systemd, start at boot
+    sudo python3 -m qbi.runstop.daemon              # run in the foreground
+    sudo python3 -m qbi.runstop.daemon --no-button  # software trigger/clear only
+    sudo python3 -m qbi.runstop.daemon --install    # systemd, start at boot
+    sudo python3 -m qbi.runstop.daemon --uninstall
     python3 -m qbi.runstop.daemon --status
-    python3 -m qbi.runstop.daemon --trigger       # software runstop
-    python3 -m qbi.runstop.daemon --clear         # software resume
+    python3 -m qbi.runstop.daemon --trigger         # software runstop
+    python3 -m qbi.runstop.daemon --clear           # software resume
 """
 
 import argparse
@@ -33,12 +35,11 @@ import sys
 import time
 from pathlib import Path
 
-from qbi import params
+from qbi import params, paths
 from qbi.runstop import runstop_params as rp
 from qbi.runstop.bus_backstop import IDLE, StopSupervisor
 from qbi.runstop.button_io import PRESS
 from qbi.runstop.button_logic import RESUME, SHUTDOWN, STOP, ButtonLogic
-from qbi import paths
 from qbi.runstop.link import (
     REASON_BUTTON,
     REASON_NONE,
@@ -55,18 +56,17 @@ from qbi.runstop.link import (
 
 SERVICE_NAME = "qbi-runstop.service"
 SERVICE_PATH = Path("/etc/systemd/system") / SERVICE_NAME
-REPO_ROOT = paths.REPO
 TEMPLATE = Path(__file__).resolve().parent / "systemd" / SERVICE_NAME
 
 LOOP_PERIOD_S = 0.01
 
 
 def log(message):
-    print(f"qbi_runstop: {message}", flush=True)
+    print(f"qbi-runstop: {message}", flush=True)
 
 
 class RunstopDaemon:
-    """The loop. Every piece of I/O is injectable, so the test suite drives it
+    """The daemon's loop. Every piece of I/O is injectable, so tests drive it
     with fakes and a fake clock (no GPIO, no bus, no poweroff)."""
 
     def __init__(self, button=None, led=None, poweroff=None, supervisor=None,
@@ -236,7 +236,7 @@ def _bind_control_socket():
         sock.bind(rp.CONTROL_SOCKET)
     except OSError:
         sock.close()
-        raise SystemExit("qbi_runstop: another runstop daemon is already "
+        raise SystemExit("qbi-runstop: another runstop daemon is already "
                          "running (its control socket is taken)")
     sock.setblocking(False)
     return sock
@@ -281,7 +281,7 @@ def install():
         print(f"Needs root:\n  sudo {sys.executable} -m "
               f"qbi.runstop.daemon --install")
         return 1
-    unit = TEMPLATE.read_text().format(python=sys.executable, repo=REPO_ROOT)
+    unit = TEMPLATE.read_text().format(python=sys.executable, repo=paths.REPO)
     SERVICE_PATH.write_text(unit)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "--now", SERVICE_NAME], check=True)
@@ -338,7 +338,7 @@ def main(argv=None):
             if args.status:
                 print(json.dumps(offline_status(), indent=2))
                 return 1
-            print("qbi_runstop: the daemon is not running "
+            print("qbi-runstop: the daemon is not running "
                   "(sudo systemctl start qbi-runstop)")
             return 1
         print(json.dumps(reply, indent=2))
@@ -347,7 +347,7 @@ def main(argv=None):
     button = led = None
     if not args.no_button:
         from qbi.runstop.button_io import ButtonInput, ButtonLed
-        button = ButtonInput(events=None)
+        button = ButtonInput()
         led = ButtonLed()
     daemon = RunstopDaemon(button=button, led=led)
     daemon.run()

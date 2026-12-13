@@ -1,23 +1,16 @@
-#!/usr/bin/env python3
-"""qbi_leg_calibration's math, against simulated joints. No bus, no servo.
+"""qbi.calibration.leg_calibration's math against simulated joints. No bus, no servo.
 
-    python3 qbi_dev_tests/test_leg_calibration.py
-
-What is pinned: motion is tracked across the servo's 0/4095 seam and past
-180 deg (the knee fold the two-pose homing cannot tell from its mirror);
-a flipped servo comes out with the opposite MOTOR_DIR; hip_aa's ends flip
-sign on the right legs; the offset/dir it solves put ServoDriver's own
-steps_to_degrees at 0 in the middle and at the true angle at each end;
-both ends on one side of the middle is refused; writing legs one after
-another keeps the earlier ones; and a safe range wider
-than the measured stops, or a range across the seam, is flagged.
+Pinned: motion is tracked across the servo's 0/4095 rollover and past 180
+deg (a knee fold is not confused with its mirror); a flipped servo comes out
+with the opposite MOTOR_DIR; hip_aa's ends flip sign on the right legs; the
+solved offset/dir put ServoDriver's steps_to_degrees at the true angle at the
+middle and each end; both ends on one side of the middle is refused; writing
+legs one after another keeps the earlier ones; a safe range wider than the
+measured stops, or a range across the rollover, is flagged.
 """
 
-import sys
-from pathlib import Path
-
-
 import qbi.calibration.leg_calibration as cal
+from qbi.calibration.jog import to_logical
 from qbi import params
 
 STEPS_PER_DEG = 4096.0 / 360.0
@@ -150,14 +143,13 @@ def test_straight_leg_middle_reads_knee_straight_deg():
     """The MIDDLE is the straight leg: hip_aa and hip_fe 0, the knee
     params.KNEE_STRAIGHT_DEG -- what the IK calls straight is that far
     from the shin looking straight."""
-    assert cal.middle_angles(0) == [0.0, 0.0, float(params.KNEE_STRAIGHT_DEG)]
+    assert cal.middle_angles() == [0.0, 0.0, float(params.KNEE_STRAIGHT_DEG)]
 
 
 def test_a_middle_away_from_zero_reads_its_own_angle():
     """Knee held at the stand pose (-55), folded end 125 further, open end
     55 the other way: the middle reads -55, the ends -180 and 0, and the
     straight leg's stop now counts toward direction (it is 55 away)."""
-    from qbi.calibration.jog import to_logical
     i = 2                                         # fl_knee
     zero_steps = 2048 + 300                       # raw +26.4 deg
     for d in (+1, -1):                            # either servo polarity

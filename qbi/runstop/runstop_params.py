@@ -1,19 +1,17 @@
 """Constants for the runstop daemon and the bus-side guard.
 
-Kept here rather than in qbi/params.py on purpose: these are not
-robot geometry or calibration, nobody is expected to tune them, and they
-belong to this one feature. The servo port and BUS_DIR pin still come from
-qbi.params, because those are facts about the robot.
+Kept out of qbi/params.py: they belong to this one feature and are not meant
+to be tuned. The servo port and BUS_DIR pin still come from qbi.params.
 """
 
 # -- the button and its LED (QBi_PHAT V0) ------------------------------------
-# GPIO22 = LTC2955 ~INT (J1 pin 15, R2 pull-up). While the board is on, a press
-# pulls it low 32 ms after the press (the chip's own debounce) and it goes high
-# the moment the button is released (LTC2955 datasheet, Operation, fig. 4).
+# GPIO22 = LTC2955 ~INT (J1 pin 15, R2 pull-up). A press pulls it low 32 ms
+# later (the chip's own debounce); it goes high the moment the button is
+# released (LTC2955 datasheet, fig. 4).
 BUTTON_INT_GPIO = 22
 # GPIO23 = button LED through Q7 (J1 pin 16). High = lit. R27 pulls Q7's gate
-# up, so the LED is ON whenever nothing drives the pin -- including before
-# Linux boots and after this daemon exits.
+# up, so the LED is ON whenever nothing drives the pin (before boot, after
+# the daemon exits).
 BUTTON_LED_GPIO = 23
 # Header GPIOs sit on gpiochip4 ("pinctrl-rp1") on a Pi 5.
 BUTTON_GPIO_CHIP = 4
@@ -65,10 +63,9 @@ KILL_WAIT_S = 0.3
 # against one being corrupted.
 TORQUE_OFF_REPEATS = 3
 
-# Abstract UNIX datagram socket for --trigger / --clear / --status (no file,
-# same pattern as qbi.eyes' EYES_SOCKET).
+# Abstract UNIX datagram socket (no file) for --trigger / --clear / --status.
 CONTROL_SOCKET = "\0qbi_runstop"
 
-# Bypass for factory and bench work (ID assignment, register writes) when the
-# daemon is not running. Prints a loud banner whenever it is used.
+# Set to 1 to bypass the runstop for factory and bench work (ID assignment,
+# register writes) without the daemon. Prints a loud banner whenever used.
 BYPASS_ENV = "QBI_NO_RUNSTOP"

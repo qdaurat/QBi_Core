@@ -416,7 +416,7 @@ function render() {
     fb.style.display = "";
     fb.innerHTML = `<b>${L.name}: joints-only mode.</b> Foot dragging and presets are off, and the drawing may not match the real leg, because: ` +
       L.foot_mode_reasons.join("; ") +
-      `. Fix: <code>python3 qbi_hq/qbi_leg_calibration.py --leg ${L.name} --joints hip_fe knee</code>, holding the MIDDLE at thigh straight down / leg straight.`;
+      `. Fix: <code>python3 -m qbi.calibration.leg_calibration --leg ${L.name} --joints hip_fe knee</code>, holding the MIDDLE at thigh straight down / leg straight.`;
   }
 
   drawView($("side"), "side"); drawView($("rear"), "rear");

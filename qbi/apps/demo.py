@@ -9,8 +9,8 @@ What it does, over and over:
   SEARCHING   nobody in view: turns in place in short bursts, pausing between
               them so YOLO gets sharp frames. The eyes look around.
   FOUND       someone appears: eyes `surprised`, BARK.
-  FOLLOWING   turns toward them and walks up (the existing FollowingPerson
-              control law), eyes `angry` and locked on the person's head.
+  FOLLOWING   turns toward them and walks up (FollowingPerson's control
+              law), eyes `angry` and locked on the person's head.
   ARRIVED     close enough: stops, BARKS again (at most every 6 s).
   LOST        they left the frame: holds still, eyes `confused`; after
               --lost-grace seconds it goes back to SEARCHING.
@@ -24,6 +24,7 @@ libcamera, which this script loads itself from ~/.local/libcamera (no
 import argparse
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -141,6 +142,26 @@ class FindFollowBark(FollowingPerson):
 
 # -- setup -------------------------------------------------------------------
 
+def _pump_stream(behavior, server, duration):
+    """Run the behavior on a thread while this one publishes the annotated
+    camera frames to the MJPEG server."""
+    done = threading.Event()
+
+    def follow():
+        try:
+            behavior.run(duration=duration)
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=follow, daemon=True)
+    thread.start()
+    while not done.wait(0.05):
+        frame = behavior.vision.annotated_frame()
+        if frame is not None:
+            server.publish(frame)
+    thread.join(timeout=2.0)
+
+
 def with_libcamera(argv):
     """Re-run this process with Raspberry Pi's libcamera loaded, if it is
     installed and not loaded yet. LD_LIBRARY_PATH is only read at process
@@ -193,7 +214,6 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
 
-    from qbi.behavior.follow import _pump_stream
     from qbi.vision.source import VisionSource
     from qbi.eyes.command_link import EyesClient, start_eyes, stop_eyes
     from qbi.monitor.voice import Voice
@@ -223,10 +243,9 @@ def main(argv=None):
         print(f"watch at http://<robot>:{args.port}/")
 
     voice = Voice(verbose=verbose)
-    driver = imu = monitor = controller = None
+    driver = monitor = controller = None
     try:
         if args.hardware:
-            from qbi.hardware.imu.bno085 import BNO085
             from qbi.hardware.servo_driver import ServoDriver
             from qbi.monitor.safety import SafetyMonitor
 
@@ -237,20 +256,14 @@ def main(argv=None):
                 print(f"Could not open the servo bus: {exc}")
                 driver = None
                 return 1
-            imu = BNO085(verbose=verbose)
-            if imu.available:
-                imu.start()
-            else:
-                print("IMU unavailable -- continuing without attitude telemetry")
-                imu = None
             if not args.no_safety:
                 monitor = SafetyMonitor(driver=driver, voice=voice, verbose=verbose)
                 if not monitor.start():
                     print("Refusing to start -- see the fault above.")
                     return 2
 
-        controller = RobotController(driver=driver, joystick=None, imu=imu,
-                                     monitor=monitor, verbose=False)
+        controller = RobotController(driver=driver, monitor=monitor,
+                                     verbose=False)
         behavior = FindFollowBark(controller, vision, eyes=eyes,
                                   search_turn=args.search_turn,
                                   target_closeness=args.closeness,
@@ -274,8 +287,6 @@ def main(argv=None):
         if eyes is not None:
             eyes.send("neutral")
         stop_eyes(eyes_proc)
-        if imu:
-            imu.stop()
         if driver:
             driver.close(relax=controller is None or not controller.relaxed)
 

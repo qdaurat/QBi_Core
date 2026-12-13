@@ -1,1 +1,1 @@
-"""QBi HQ: one-leg-at-a-time joint calibration (first end -> middle -> second end)."""
+"""Leg calibration tools: hand calibration, zero from a pose, joint jog, and the poser backend."""

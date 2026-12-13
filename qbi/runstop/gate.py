@@ -3,10 +3,10 @@
 Pure function, no I/O. ProtocolPacketHandler asks it (through RunstopGuard)
 before every packet.
 
-Why position writes have to be blocked, not just torque turned off once: on
-the STS3215 a goal-position write switches torque back ON. Nothing in this
-repo ever enables torque explicitly -- ServoDriver.command() alone does it --
-so a single torque-off would be undone by the very next gait tick.
+Position writes must be blocked, not just torque turned off once: on the
+STS3215 a goal-position write switches torque back ON. Nothing enables torque
+explicitly -- ServoDriver.command() alone does it -- so a single torque-off
+would be undone by the next gait tick.
 
 Allowed while stopped:
   PING, READ, SYNC_READ          -- telemetry, scans, the safety monitor
@@ -51,8 +51,3 @@ def allowed_while_stopped(instruction, params):
         return all(value == 0 for value in entries[1::2])
     return False
 
-
-def is_torque_off_write(instruction, params):
-    """True for a write that disables torque (used to track 'already off')."""
-    return (instruction in (INST_WRITE, INST_SYNC_WRITE)
-            and allowed_while_stopped(instruction, params))

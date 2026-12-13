@@ -3,18 +3,16 @@
 # ({python} and {repo} are filled in at install time.)
 [Unit]
 Description=QBi runstop / power button daemon
-# No After=/Wants= on dev-gpiochip4.device: udev does not tag the GPIO chip
-# for systemd on this image, so that unit never becomes active and boot sat
-# on it until the 90 s device timeout (the daemon started at ~93 s, measured
-# 2026-12-12). The chip exists from the first second; if it ever does not,
-# the daemon exits and Restart= below retries every 0.5 s.
+# No After=/Wants= on dev-gpiochip4.device: udev does not tag the GPIO chip for
+# systemd on this image, so boot would wait out the 90 s device timeout.
+# The chip exists from the first second; if not, Restart= below retries.
 
 [Service]
 Type=simple
 # root: poweroff, the kernel LED in sysfs, and SIGKILL of a hung bus owner.
 User=root
-# /run/qbi is made root:dialout 0775 so the (dialout) bus owner can write
-# its record there; kept across a daemon restart, gone at reboot.
+# /run/qbi is root:dialout 0775 so the (dialout) bus owner can write its
+# record there; kept across a daemon restart, gone at reboot.
 Group=dialout
 RuntimeDirectory=qbi
 RuntimeDirectoryMode=0775
@@ -28,8 +26,7 @@ CPUSchedulingPriority=50
 OOMScoreAdjust=-1000
 Restart=always
 RestartSec=0.5
-# Stopped by systemd at shutdown like anything else; the kernel LED keeps the
-# 5 Hz blink going after we are gone.
+# The kernel LED keeps the 5 Hz blink going after we are stopped at shutdown.
 TimeoutStopSec=3
 
 [Install]

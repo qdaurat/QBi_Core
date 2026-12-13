@@ -8,10 +8,11 @@
     python3 -m qbi.apps.eyes --ascii --demo   # every mood + gesture, no panel needed
     python3 -m qbi.apps.eyes --test-pattern   # is each panel the right way up?
 
-One process owns the panels. Run this again while it is running and it just
+One process owns both panels. Run this again while it is up and it only
 forwards the mood / gesture / look to it and exits -- the same way other
-code drives the eyes (qbi.eyes.EyesClient). Ctrl+C closes the eyes and
-switches the panels off.
+code drives the eyes (qbi.eyes.command_link.EyesClient). Ctrl+C or SIGTERM
+closes the eyes and switches the panels off (an SSD1306 otherwise holds its
+last frame forever).
 """
 
 import argparse
@@ -56,8 +57,7 @@ def build_parser():
     p.add_argument("--duration", type=float, metavar="SEC",
                    help="stop after this long")
     p.add_argument("--contrast", type=int, default=params.EYES_CONTRAST,
-                   metavar="0-255")
-    p.add_argument("--fps", type=float, default=params.EYES_FPS)
+                   metavar="0-255", help="panel brightness (OLEDs burn in)")
     return p
 
 
@@ -104,7 +104,7 @@ def main(argv=None):
 
 
 def _run_eyes(args, panels, server, commands):
-    eyes = EyeAnimator(panels, fps=args.fps, life=not args.still)
+    eyes = EyeAnimator(panels, fps=params.EYES_FPS, life=not args.still)
     for line in commands:
         eyes.command(line)
     script = _demo_script(time.monotonic()) if args.demo else []

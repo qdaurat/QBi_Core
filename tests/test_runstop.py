@@ -1,14 +1,11 @@
-#!/usr/bin/env python3
 """Runstop tests: the button daemon and the bus-side guard. No GPIO, no
 serial port, no robot, no process gets killed.
 
-    python3 qbi_dev_tests/test_runstop.py
-
 Covers:
-  - runstop_link: the mmap state file (seqlock, restart keeps state and seq,
+  - link: the mmap state file (seqlock, restart keeps state and seq,
     a zero-filled file is never RUN) and the LEASE rule -- a missing or
     stale daemon reads as a runstop. The bus-owner record.
-  - runstop_gate: what may reach the wire while stopped (reads and
+  - gate: what may reach the wire while stopped (reads and
     torque-off only; position writes would re-enable torque on an STS3215).
   - RunstopGuard: latch on stop or lease lapse, the torque-off broadcast and
     its read-back, the ack, and that the gate does NOT reopen until resume().
@@ -24,7 +21,6 @@ Covers:
 
 import os
 import struct
-import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -67,7 +63,7 @@ class FakeClock:
         return self.t
 
 
-# -- runstop_link -------------------------------------------------------------------
+# -- link --------------------------------------------------------------------------
 
 def test_reader_sees_what_the_writer_publishes():
     d, clock = fresh_dir(), FakeClock()
@@ -127,7 +123,7 @@ def test_owner_record_round_trip_and_only_the_owner_removes_it():
     assert read_owner_record(d) is None
 
 
-# -- runstop_gate ---------------------------------------------------------------------
+# -- gate ----------------------------------------------------------------------------
 
 def test_gate_lets_reads_and_torque_off_through():
     assert allowed_while_stopped(0x01, [])                    # ping
@@ -183,7 +179,7 @@ class FakePort:
                 for k in self.torque:
                     self.torque[k] = packet[6]
         if inst == 0x82:                           # sync read
-            addr, size, ids = packet[5], packet[6], packet[7:-1]
+            ids = packet[7:-1]
             out = b""
             for i in ids:
                 if i in self.silent:
@@ -641,7 +637,7 @@ def test_a_fault_blocks_the_runstop_resume():
 
 
 def test_controller_without_runstop_support_still_runs():
-    """Old fakes / a bypassed driver have no runstop attributes."""
+    """A driver without runstop attributes (bypassed, or a plain fake)."""
     driver = RunstopDriver()
     for name in ("runstopped", "runstop_clear", "runstop_reason"):
         delattr(driver, name)

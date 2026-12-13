@@ -1,22 +1,13 @@
-#!/usr/bin/env python3
-"""Behavior control-law checks. No camera, no servos.
-
-    python3 qbi_dev_tests/test_behaviors.py
-
-Vision is stubbed out with synthetic bearings, so these test the decision
-logic -- "which way do I turn, how fast do I walk, when do I stop" -- without
-needing a person to stand in front of the robot. Detection quality is a
-separate concern, checked by running qbi.vision.qbi_person_detect.
+"""FollowingPerson and the demo's FindFollowBark, on stubbed vision. No
+camera, no servos: these test which way the robot turns, how fast it walks,
+when it stops, when it barks and where the eyes look.
 """
 
 import math
-import sys
 from pathlib import Path
-
 
 from qbi.behavior.controller import RobotController
 from qbi.behavior.follow import FollowingPerson
-from qbi.behavior.search import LookingForPerson
 from qbi.vision.geometry import TargetBearing
 
 
@@ -196,63 +187,11 @@ def test_low_confidence_still_steers_but_tracker_gates_it():
     assert controller.manual_turn > 0
 
 
-# -- searching ------------------------------------------------------------
-
-def search_rig(**kwargs):
-    vision = StubVision()
-    controller = RobotController(verbose=False)
-    behavior = LookingForPerson(controller, vision, verbose=False, **kwargs)
-    return vision, controller, behavior
-
-
-def test_search_turns_when_nothing_is_seen():
-    vision, controller, behavior = search_rig(turn_rate=0.4)
-    behavior.controller.gait.set_stand(True)
-    vision.see_nothing()
-    for _ in range(20):
-        behavior._scan_step(0.0)
-    assert abs(controller.manual_turn) > 0.3, "should be sweeping"
-    assert abs(controller.manual_stride) < 1e-9, "should turn in place"
-
-
-def test_search_reverses_direction_after_the_sweep_window():
-    vision, controller, behavior = search_rig(sweep_seconds=2.0)
-    vision.see_nothing()
-    behavior._last_sweep_flip = 0.0
-    first = behavior.direction
-    behavior._scan_step(0.5)
-    assert behavior.direction == first, "flipped too early"
-    behavior._scan_step(2.5)
-    assert behavior.direction == -first, "should have reversed the sweep"
-
-
-def test_search_needs_repeat_sightings_before_declaring_success():
-    """One frame of a false positive must not end the search."""
-    vision, controller, behavior = search_rig(settle_frames=3)
-    vision.see(offset_frac=0.0, closeness=0.2)
-    assert behavior._scan_step(0.0) is False, "ended on the first sighting"
-    assert behavior._scan_step(0.0) is False, "ended on the second sighting"
-    assert behavior._scan_step(0.0) is True, "should end on the third"
-
-
-def test_search_resets_on_a_flickering_detection():
-    vision, controller, behavior = search_rig(settle_frames=3)
-    vision.see(offset_frac=0.0, closeness=0.2)
-    behavior._scan_step(0.0)
-    behavior._scan_step(0.0)
-    vision.see_nothing()
-    behavior._scan_step(0.0)
-    assert behavior._consecutive_sightings == 0, "streak should have reset"
-    vision.see(offset_frac=0.0, closeness=0.2)
-    assert behavior._scan_step(0.0) is False, "streak must restart from zero"
-
-
 # -- barking --------------------------------------------------------------
 
 def test_barks_on_finding_a_person():
-    """The mission is detect -> follow -> bark. Acquiring the target is the
-    trigger; waiting for arrival means a person standing slightly too close
-    or too far is never barked at."""
+    """Acquiring the target is the trigger; waiting for arrival would miss a
+    person standing slightly too close or too far."""
     voice = StubVoice()
     vision, controller, behavior = follow_rig(bark=True, voice=voice)
 
@@ -292,7 +231,7 @@ def test_silent_without_the_bark_flag():
 
 
 def test_bark_survives_a_missing_voice():
-    """--bark with no speaker must not crash the follow behaviour."""
+    """Barking with no speaker must not crash the follow behaviour."""
     vision, controller, behavior = follow_rig(bark=True, voice=None)
     vision.see(offset_frac=0.0, closeness=0.20)
     settle(behavior, ticks=10)
@@ -315,8 +254,7 @@ class _Box:
 def test_rotated_frame_puts_a_centred_person_dead_ahead():
     """The camera hands out 720x1280 portrait frames (rotated 90/270) while
     its intrinsics describe the 1280x720 sensor. A person in the middle of
-    the PORTRAIT frame must read 0 deg -- it read -25 when K was left
-    unrotated."""
+    the PORTRAIT frame must read 0 deg, which needs K rotated too."""
     from qbi.vision.geometry import CameraGeometry
     K = [[600.0, 0, 640.0], [0, 600.0, 360.0], [0, 0, 1]]
     for rotate in (90, 270):

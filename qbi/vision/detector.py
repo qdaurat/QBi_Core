@@ -1,27 +1,23 @@
-"""Person detection with YOLOv8.
+"""Person detection with YOLOv8-nano, keeping only COCO class 0 ("person").
 
-Only COCO class 0 ("person") is kept -- QBi does not care about the other
-79 classes, and filtering at the source keeps every downstream consumer
-simple.
-
-Performance notes for the Pi 5, which matters because this shares four cores
-with a 50Hz servo loop:
-  - Inference is capped to `threads` cores (default 2) so the gait loop
-    keeps two for itself. Letting torch grab all four makes the servo bus
-    stutter, which looks like a gait bug and is not one.
-  - 320x320 input is roughly 4x cheaper than 640x640 and still finds a
-    person-sized object across a room.
+Inference runs at 320 px, about 4x cheaper than 640 and still enough for a
+person across a room. It shares the Pi's four cores with the 50 Hz gait loop.
+`torch.set_num_threads()` does NOT actually cap it (torch on this Pi uses ~3
+cores whatever the setting); only OMP_NUM_THREADS and CPU affinity, set before
+torch is imported, do.
 """
 
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 import cv2
+
 from qbi import paths
 
 PERSON_CLASS_ID = 0
-DEFAULT_MODEL = paths.YOLO_MODEL
+CONFIDENCE = 0.4
+IMAGE_SIZE = 320
+TORCH_THREADS = 2
 
 
 @dataclass
@@ -50,30 +46,20 @@ class Detection:
     def center(self):
         return ((self.x1 + self.x2) / 2.0, (self.y1 + self.y2) / 2.0)
 
-    def as_tuple(self):
-        return (self.x1, self.y1, self.x2, self.y2, self.confidence)
-
 
 class PersonDetector:
     """YOLOv8 wrapper that returns only people.
 
-    Construction never raises when the model or ultralytics is missing --
-    check `.available` first. That lets the camera tooling run on a machine
-    without the ML stack installed.
+    Never raises on a missing model or ultralytics install: check
+    `.available` instead.
     """
 
-    def __init__(self, model_path=DEFAULT_MODEL, confidence=0.4,
-                 image_size=320, threads=2, verbose=True):
-        self.model_path = Path(model_path)
-        self.confidence = confidence
-        self.image_size = image_size
-        self.threads = threads
+    def __init__(self, verbose=True):
+        self.model_path = paths.YOLO_MODEL
         self.verbose = verbose
-
         self.model = None
         self._inference_count = 0
         self._inference_time = 0.0
-
         self._load()
 
     def _load(self):
@@ -82,8 +68,7 @@ class PersonDetector:
             return
         try:
             import torch
-            # Must be set before the first inference to take effect.
-            torch.set_num_threads(self.threads)
+            torch.set_num_threads(TORCH_THREADS)   # before the first inference
             from ultralytics import YOLO
         except ImportError as exc:
             self._fail(f"ultralytics/torch not installed ({exc}). "
@@ -98,8 +83,8 @@ class PersonDetector:
 
         if self.verbose:
             print(f"PersonDetector: {self.model_path.name} @ "
-                  f"{self.image_size}px, {self.threads} threads, "
-                  f"conf>={self.confidence}")
+                  f"{IMAGE_SIZE}px, {TORCH_THREADS} threads, "
+                  f"conf>={CONFIDENCE}")
 
     def _fail(self, message):
         self.model = None
@@ -115,7 +100,7 @@ class PersonDetector:
         if not self.available:
             return
         import numpy as np
-        blank = np.zeros((self.image_size, self.image_size, 3), dtype=np.uint8)
+        blank = np.zeros((IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.uint8)
         self.detect(blank)
         self._inference_count = 0
         self._inference_time = 0.0
@@ -129,8 +114,8 @@ class PersonDetector:
         try:
             results = self.model.predict(
                 frame,
-                imgsz=self.image_size,
-                conf=self.confidence,
+                imgsz=IMAGE_SIZE,
+                conf=CONFIDENCE,
                 classes=[PERSON_CLASS_ID],  # filter inside YOLO, not after
                 verbose=False,
             )
@@ -153,23 +138,18 @@ class PersonDetector:
         return detections
 
     @property
-    def stats(self):
+    def avg_ms(self):
+        """Mean inference time since warmup, in milliseconds."""
         if self._inference_count == 0:
-            return {"inferences": 0, "avg_ms": 0.0, "fps": 0.0}
-        avg = self._inference_time / self._inference_count
-        return {
-            "inferences": self._inference_count,
-            "avg_ms": avg * 1000.0,
-            "fps": 1.0 / avg if avg > 0 else 0.0,
-        }
+            return 0.0
+        return self._inference_time / self._inference_count * 1000.0
 
 
 def draw_detections(frame, detections, target=None, hud=None):
     """Annotate a copy of `frame` with boxes, and return it.
 
-    The tracked `target` is drawn in green with a centre marker; everyone
-    else is grey, so it's obvious at a glance which person the robot has
-    locked onto.
+    The tracked `target` is green with a centre marker and a line from the
+    frame centre (the steering error); everyone else is grey.
     """
     out = frame.copy()
     height, width = out.shape[:2]
@@ -188,7 +168,6 @@ def draw_detections(frame, detections, target=None, hud=None):
             cx, cy = det.center
             cv2.drawMarker(out, (int(cx), int(cy)), color,
                            cv2.MARKER_CROSS, 18, 2)
-            # Line from frame centre to target centre = the steering error.
             cv2.line(out, (width // 2, height // 2), (int(cx), int(cy)),
                      color, 1, cv2.LINE_AA)
 

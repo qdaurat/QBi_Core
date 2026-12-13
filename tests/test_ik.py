@@ -1,32 +1,18 @@
-#!/usr/bin/env python3
-"""Pure-math regression tests for ik_solver.py -- NO hardware, no serial
-port; safe to run anywhere, anytime:
+"""Inverse kinematics tests. Pure math, no hardware.
 
-    python3 qbi_dev_tests/test_ik_math.py
+1. SIGN FACTS: the conventions everything is calibrated against (see the
+   qbi.hardware.ik docstring). A silently flipped sign shows up as a
+   calibration or motor_dir mystery, so each one is pinned here.
+2. ROUND-TRIP: an independent FK composed with the IK over thousands of
+   random reachable poses reproduces the input angles.
 
-(or via pytest). Two layers:
-
-1. SIGN FACTS -- the structural conventions everything else in this repo is
-   calibrated against (see ik_solver.QBiKinematics's class docstring, and
-   HARDSTOP_LOGICAL_DEG in qbi.calibration/qbi_homing_procedure.py). Every
-   motor_dir flip-flop incident so far came from one of these silently
-   flipping in someone's head; these asserts make each one loud instead.
-2. ROUND-TRIP -- forward kinematics reconstructed independently from the
-   leg geometry, composed with the IK over thousands of random reachable
-   poses, must reproduce the input angles to numerical precision. This
-   catches any actual algebra regression, not just sign regressions.
-
-The frame is REP-103 right-handed: +x forward, +y LEFT, +z up, with every
-theta a right-hand-rule rotation about a FIXED body axis. y is a body
-direction, NOT a per-leg "outboard" one, so outboard is +y on the left legs
-and -y on the right ones -- which is why the helper below exists rather than
-each test hardcoding a sign.
+Frame: REP-103, +x forward, +y LEFT, +z up; each theta a right-hand-rule
+rotation about a fixed body axis. Outboard is +y on the left legs and -y on
+the right, hence the outboard() helper.
 """
 
 import math
 import random
-import sys
-from pathlib import Path
 
 from qbi import params
 from qbi.hardware.ik import QBiKinematics, L1, L2, L3
@@ -38,29 +24,19 @@ ALL_LEGS = (FL, FR, RL, RR)
 
 
 def outboard(leg_index):
-    """Sign of the AWAY-FROM-BODY y direction for this leg: +1 left, -1 right.
-
-    Not a convention mirror -- the convention is one right-handed frame for
-    the whole robot. This is just the geometric fact that the two sides face
-    opposite ways, so "wider stance" means +y on FL/RL and -y on FR/RR.
-    """
+    """Sign of the outboard y direction: +1 on the left legs, -1 on the right."""
     return -1.0 if leg_index in (FR, RR) else 1.0
 
 
 def forward_kinematics(t1_deg, t2_deg, t3_deg, leg_index):
-    """Independent FK matching ik_solver's documented convention.
+    """Independent FK in the IK's convention.
 
-    theta1 rolls the whole leg assembly about +x. theta2 and theta3 both
-    rotate about +y with BACKWARD positive, and theta3 is measured relative
-    to the THIGH (a joint angle, as URDF defines it), so the shin's absolute
-    angle is theta2 + theta3 -- that composition is the reason parallel
-    joint axes are worth having.
+    theta1 rolls the leg about +x; theta2 and theta3 rotate about +y,
+    backward positive, theta3 relative to the thigh (so the shin is at
+    theta2 + theta3). The leg triangle starts at the hip_fe pivot,
+    HIP_FE_X_OFFSET_MM fore/aft of the hip_aa axis.
     """
     t1, t2, t3 = map(math.radians, (t1_deg, t2_deg, t3_deg))
-    # Both links hang straight down at zero and swing backward (-x) as their
-    # angle goes positive.
-    # The leg triangle starts at the hip_fe pivot, HIP_FE_X_OFFSET_MM
-    # fore/aft of the hip_aa axis the targets are measured from.
     x = params.HIP_FE_X_OFFSET_MM[leg_index] - (L2 * math.sin(t2) + L3 * math.sin(t2 + t3))
     z_eff = -(L2 * math.cos(t2) + L3 * math.cos(t2 + t3))
     y0 = outboard(leg_index) * L1
@@ -69,18 +45,10 @@ def forward_kinematics(t1_deg, t2_deg, t3_deg, leg_index):
 
 
 def test_zero_pose_is_exact():
-    """Fully straight leg (foot straight down at |y|=L1, outboard) must give
-    [0, 0, 0] -- this anchors the entire homing procedure's zero pose.
+    """The straight leg (foot straight down at |y|=L1, outboard) is [0, 0, 0].
 
-    Tolerance is 1e-4deg, not exactly 0: at this EXACT pose cos_knee lands
-    exactly on -1, where acos's derivative is infinite, so any ordinary
-    floating-point rounding in computing d gets amplified -- genuine
-    numerical ill-conditioning at this one singular point, not an IK
-    correctness issue (1e-4deg is ~1000x below a single servo step). The
-    magnitude of that amplification depends on L2/L3's specific values,
-    which is exactly why this went from ~1e-12deg (with the old 80/106
-    geometry) to ~1e-6deg after re-measuring SHIN_MM to 101.7 -- still
-    utterly negligible, but past a naively tight threshold."""
+    Tolerance 1e-4 deg: here cos_knee is exactly -1, where acos amplifies
+    rounding (still ~1000x below one servo step)."""
     for leg in ALL_LEGS:
         y = outboard(leg) * L1     # straight down from the hip_fe pivot
         for angle in ik.solve_leg_ik(params.HIP_FE_X_OFFSET_MM[leg], y, -(L2 + L3), leg):
@@ -88,14 +56,9 @@ def test_zero_pose_is_exact():
 
 
 def test_axes_are_right_hand_rule_about_fixed_body_axes():
-    """The heart of the convention: each theta is a right-hand-rule rotation
-    about a FIXED body axis, the SAME axis on all four legs.
-
-    Checked through the FK, on every leg, so it cannot pass by accident on
-    one side. This is what makes the frame portable to URDF/ROS: hip_aa is
-    axis="1 0 0", hip_fe and knee are axis="0 1 0", with no per-side sign
-    fixups anywhere.
-    """
+    """Each theta is a right-hand-rule rotation about a FIXED body axis, the
+    same on all four legs (hip_aa "1 0 0", hip_fe and knee "0 1 0" in URDF
+    terms, no per-side fixups). Checked on every leg."""
     for leg in ALL_LEGS:
         base = forward_kinematics(0, 30, -60, leg)
 
@@ -120,16 +83,9 @@ def test_axes_are_right_hand_rule_about_fixed_body_axes():
 
 
 def test_hip_fe_sign_backward_positive():
-    """At fixed z, moving the foot BACKWARD (-x) strictly INCREASES theta2;
-    moving it forward (+x) strictly decreases it. (theta2 isn't simply
-    "positive for x<0" away from the exact zero pose -- a bent knee tilts
-    the thigh to compensate, so theta2's baseline at x=0 shifts with z; see
-    test_zero_pose_is_exact for the one point where it's exactly 0.) The
-    hip_fe hardstop target (+90, backward) is derived from this monotonic
-    relationship. z=-150 is an arbitrary depth comfortably inside the
-    workspace -- not tied to L2/L3's specific values, unlike an earlier
-    version of this test that hardcoded a near-full-extension z and broke
-    when the leg's dimensions changed."""
+    """At fixed z, moving the foot BACKWARD strictly increases theta2.
+    (Not "positive for x < 0": a bent knee tilts the thigh, so the baseline
+    shifts with z.) z = -150 is just a depth well inside the workspace."""
     z = -150
     for leg in ALL_LEGS:
         y = outboard(leg) * L1
@@ -141,14 +97,8 @@ def test_hip_fe_sign_backward_positive():
 
 
 def test_hip_aa_wide_stance_is_positive_left_negative_right():
-    """Wider stance (more outboard) -> theta1 POSITIVE for left legs,
-    NEGATIVE for right legs.
-
-    Both sides use the SAME +x axis; the signs differ only because outboard
-    is +y on the left and -y on the right. That is what
-    qbi_homing_procedure.hardstop_mirrors_between_sides encodes: the FL
-    wide-stance hardstop is +30, the FR one is -30, and the magnitude is a
-    single mechanical fact shared by both."""
+    """Wider stance -> theta1 POSITIVE on the left legs, NEGATIVE on the
+    right: one +x axis, but outboard points opposite ways."""
     for leg in ALL_LEGS:
         wide = ik.solve_leg_ik(0, outboard(leg) * 85, -150, leg)[0]
         if outboard(leg) > 0:
@@ -158,11 +108,8 @@ def test_hip_aa_wide_stance_is_positive_left_negative_right():
 
 
 def test_knee_always_negative():
-    """theta3 is structurally <= 0 for every reachable pose (0 = straight,
-    -180 = full fold). The leg is built knees-back, so the shin only ever
-    folds FORWARD under the thigh, which is negative about +y. The knee
-    hardstop target (-180) and the sign of the knee safe range are derived
-    from this fact."""
+    """theta3 <= 0 for every reachable pose: knees-back, the shin only folds
+    FORWARD (negative about +y). The knee's safe range relies on it."""
     rng = random.Random(0)
     for _ in range(2000):
         leg = rng.choice(ALL_LEGS)
@@ -174,13 +121,7 @@ def test_knee_always_negative():
 
 
 def test_left_right_mirror():
-    """Mirroring y and switching side must flip theta1 and keep theta2/theta3.
-
-    Still true in the right-handed frame, and for a sharper reason than
-    before: theta1 is one rotation about one +x axis, so reflecting the
-    target through the robot's centreline negates it exactly, while
-    theta2/theta3 live in the fore/aft plane that the reflection leaves
-    alone."""
+    """Mirroring y and switching side negates theta1 and keeps theta2/theta3."""
     rng = random.Random(1)
     for _ in range(500):
         x = rng.uniform(-60, 60)
@@ -194,19 +135,10 @@ def test_left_right_mirror():
 
 
 def test_fk_round_trip():
-    """IK(FK(angles)) == angles across random reachable poses, all four legs.
+    """IK(FK(angles)) == angles over random reachable poses, all four legs.
 
-    Skips poses within 10% of the hip-link cylinder surface (yz_dist ~
-    L1) -- solve_leg_ik's acos(L1/yz_dist) has an infinite derivative right
-    at that boundary, so ordinary floating-point rounding gets amplified
-    into a real (if physically meaningless) round-trip mismatch there. This
-    used to be approximated by a flat "z > -20" cutoff, which was really
-    just a proxy for staying away from this cylinder -- close enough for the
-    old 80/106 geometry that it never got exercised, but not for every
-    L1/L2/L3 combination (a random sample landed at yz_dist/L1 = 1.00003
-    after re-measuring SHIN_MM, and failed). Checking the actual condition
-    instead of a proxy for it makes this robust to any future geometry
-    change."""
+    Skips poses within 10% of the hip-link cylinder (yz_dist ~ L1), where
+    the IK is ill-conditioned and rounding is amplified."""
     rng = random.Random(2)
     checked = 0
     for _ in range(5000):
@@ -225,8 +157,8 @@ def test_fk_round_trip():
 
 
 def test_unreachable_targets_never_crash():
-    """Degenerate/unreachable targets must return finite angles, not raise --
-    including foot-at-hip (used to divide by zero) and inside-L1 targets."""
+    """Degenerate and unreachable targets (foot at the hip, inside L1,
+    beyond reach) return finite angles, never raise."""
     nasty = [
         (0, 0, 0),        # foot exactly at the hip
         (0, 42, 0),       # on the L1 cylinder surface, d == 0
@@ -244,23 +176,12 @@ def test_unreachable_targets_never_crash():
     assert abs(ik.solve_leg_ik(0, 42, -500, FL)[2]) < 1e-6
 
 
-# Structural output bounds, including for garbage input. Each is a property
-# of the formula, not of any particular target:
-#   theta1  a difference of two atan2 results, explicitly folded back into
-#           (-180, 180] by solve_leg_ik. WITHOUT that fold it can land near
-#           +-360 for targets across the frame's wrap point -- and a 350deg
-#           answer is the same POSE as -10deg, so nothing downstream looks
-#           wrong, except that it sails straight through ServoDriver's
-#           safe-range clamp and commands a joint most of a turn away.
-#   theta2  phi_foot + phi_thigh. phi_foot is atan2(-x, -z_eff) with
-#           -z_eff >= 0 always, so it is in [-90, 90]; phi_thigh is an acos,
-#           so [0, 180]. Hence [-90, 270]. It only exceeds 180 for
-#           degenerate targets projected onto the L1 cylinder with a tiny
-#           reach d -- unreachable poses that the safe-range clamp catches.
-#           (The pre-rewrite code had the mirror-image range, [-270, 90],
-#           and clamped to the same physical limit.)
-#   theta3  acos(...) - 180, so [-180, 0] by construction -- the knees-back
-#           fact the whole calibration depends on.
+# Output bounds that follow from the formulas, whatever the input:
+#   theta1  folded into (-180, 180]. Unfolded it can reach ~+-360, and 350 deg
+#           (the same pose as -10) would sail past the safe-range clamp.
+#   theta2  atan2 in [-90, 90] plus an acos in [0, 180]: [-90, 270]. Above
+#           180 only for degenerate targets the safe-range clamp catches.
+#   theta3  acos(...) - 180: [-180, 0], the knees-back fact.
 STRUCTURAL_RANGE_DEG = {
     "theta1": (-180.0, 180.0),
     "theta2": (-90.0, 270.0),

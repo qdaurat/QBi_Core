@@ -3,11 +3,11 @@
 After the daemon publishes STOPPED (seq N), StopSupervisor watches for the
 proof and, failing that, does the job itself:
 
-  owner alive and holding the port, acked N        -> confirmed (LED 1 Hz)
-  owner alive but silent for ACK_TIMEOUT_S         -> SIGKILL it, wait for the
-                                                      port to free, then...
-  no owner (none recorded, dead, or not on the port)-> open the port ourselves
-                                                      and broadcast torque off
+  owner alive, holding the port, acked N  -> confirmed (LED 1 Hz)
+  owner alive but silent for ACK_TIMEOUT_S -> SIGKILL it, wait for the port
+                                              to free, then...
+  no owner (none recorded, dead, or not    -> open the port ourselves and
+  holding the port)                           broadcast torque off
 
 "Silent" means hung: a healthy owner's watcher thread acks within a few ms
 even while its main thread sits at input(). Killing it is what makes the
@@ -31,11 +31,14 @@ KILLING = "killing the hung bus owner"
 BROADCAST = "torque-off from the daemon"
 CONFIRMED = "confirmed"
 
+# Between attempts to open the port for the daemon's own torque-off.
+RETRY_S = 0.05
 
-def owner_holds_port(pid, port, proc_root="/proc"):
+
+def owner_holds_port(pid, port):
     """True if process `pid` has `port` open (guards against a reused pid)."""
     target = os.path.realpath(port)
-    fd_dir = os.path.join(proc_root, str(pid), "fd")
+    fd_dir = os.path.join("/proc", str(pid), "fd")
     try:
         names = os.listdir(fd_dir)
     except PermissionError:
@@ -61,7 +64,7 @@ def kill_process(pid):
         return False
 
 
-def torque_off_on_port(port, servo_ids, repeats=rp.TORQUE_OFF_REPEATS):
+def torque_off_on_port(port, servo_ids):
     """Open the bus (exclusive), broadcast Torque_Enable = 0, read it back.
 
     Returns (sent, verified, error). `sent` False means the port could not
@@ -78,7 +81,7 @@ def torque_off_on_port(port, servo_ids, repeats=rp.TORQUE_OFF_REPEATS):
         return False, None, str(exc)
     try:
         proto = ProtocolPacketHandler(handler)     # ungated: this IS the stop
-        for _ in range(repeats):
+        for _ in range(rp.TORQUE_OFF_REPEATS):
             proto.write(BROADCAST_ID, TORQUE_ENABLE_ADDR, [0])
         verified = None
         if servo_ids:
@@ -93,12 +96,13 @@ def torque_off_on_port(port, servo_ids, repeats=rp.TORQUE_OFF_REPEATS):
 
 
 class StopSupervisor:
+    """Drives one stop (seq) from published to confirmed; see the module
+    docstring for the steps. Call poll() every loop iteration."""
+
     def __init__(self, default_port, servo_ids, log=print,
                  read_owner=read_owner_record, alive=pid_alive,
                  holds_port=owner_holds_port, kill=kill_process,
-                 torque_off=torque_off_on_port, clock=time.monotonic,
-                 ack_timeout_s=rp.ACK_TIMEOUT_S, kill_wait_s=rp.KILL_WAIT_S,
-                 retry_s=0.05):
+                 torque_off=torque_off_on_port, clock=time.monotonic):
         self.default_port = default_port
         self.servo_ids = list(servo_ids)
         self.log = log
@@ -108,9 +112,9 @@ class StopSupervisor:
         self.kill = kill
         self.torque_off = torque_off
         self.clock = clock
-        self.ack_timeout_s = ack_timeout_s
-        self.kill_wait_s = kill_wait_s
-        self.retry_s = retry_s
+        self.ack_timeout_s = rp.ACK_TIMEOUT_S
+        self.kill_wait_s = rp.KILL_WAIT_S
+        self.retry_s = RETRY_S
 
         self.state = IDLE
         self.seq = None

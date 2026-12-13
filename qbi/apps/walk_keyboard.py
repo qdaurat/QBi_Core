@@ -1,94 +1,60 @@
 #!/usr/bin/env python3
-"""Drive QBi from the keyboard -- no gamepad needed.
+"""Walk QBi from the keyboard.
 
-    python3 -m qbi.apps.walk_keyboard              # dry run
-    python3 -m qbi.apps.walk_keyboard --hardware   # actually move
+    python3 -m qbi.apps.walk_keyboard                 # dry run, no servos
+    python3 -m qbi.apps.walk_keyboard --hardware      # really move
+    python3 -m qbi.apps.walk_keyboard --hardware --servo-log run.csv
+    python3 -m qbi.apps.walk_keyboard --stride 0.5    # open loop, stdin not a tty
 
-Keys are MOMENTARY, like a stick: the robot moves while you hold one, and
-coasts to a stop when you let go. Only one movement key is active at a time
-and the newest wins, so rolling from w to a strafes instead of doing both.
+Keys are momentary, like a stick: the robot moves while one is held and
+coasts to a stop when it is let go. One movement key at a time; the newest
+wins.
 
-    w / s     walk forward / backward      hold to move
-    a / d     strafe left / right          hold to move
-    z / c     turn left / right            hold to move
+    w / s     walk forward / backward
+    a / d     strafe left / right
+    z / c     turn left / right
 
-    i / k     tilt forward / backward      hold  (= L2 + left stick Y)
-    j / l     tilt left / right            hold  (= L2 + left stick X)
-    u / o     rotate left / right          hold  (= L2 + right stick X)
+    i / k     tilt forward / backward      (the body poses, feet planted)
+    j / l     tilt left / right
+    u / o     rotate left / right
 
-    SPACE     STOP now (also just let go)
+    SPACE     stop now
     t         stand / sit toggle
-    b         bark (one press, one bark)
+    b         bark
     q         relax and quit               (Ctrl-C works too)
 
-The robot stands still with nothing pressed, like qbi_controller_teleop
-(marching in place was on here until 2026-12-11). --march-in-place keeps
-the legs stepping with nothing commanded, for watching a foot lift.
+KeyboardHandler looks like a gamepad to RobotController (see
+qbi.behavior.controller): WASD is the left stick, z/c the right stick X, and
+the gesture keys are the same sticks with l2 held, since a terminal cannot
+report a held modifier.
 
-The layout mirrors the gamepad rather than the other way round: WASD is
-TRANSLATION (the pad's left stick) and z/c is rotation (its right stick X).
-a/d used to be turn -- it is strafe now, which is the one piece of muscle
-memory this change costs.
+A terminal has no key-up event. A held key is a stream of auto-repeated
+characters and a released one is silence, so a key stays down while
+characters keep arriving. After the first press it stays live for
+--tap-grace (long enough to bridge the auto-repeat delay), then for
+--key-timeout after each repeat. So a single tap moves the robot for up to
+--tap-grace seconds; SPACE cuts it at once. Over SSH the repeat settings are
+your local terminal's.
 
-The six gesture keys imply the pad's L2, so holding one poses the body and
-zeroes the walk exactly as the trigger does. That is why there is no
-separate modifier key: a terminal has no way to report one being held.
-
-HOW "HOLD" WORKS, because a terminal has no key-up event
---------------------------------------------------------
-Holding a key makes the OS auto-repeat it, so a held key is a STREAM of
-characters and a released key is silence. This reads that: the command
-stays alive while characters keep arriving and expires when they stop.
-
-The wrinkle is auto-repeat's initial delay -- press a key and you get one
-character, then a ~0.5s gap, THEN the fast repeat train. A single short
-expiry would stutter in that gap. So the expiry is adaptive: TAP_GRACE_S
-after the first press (long enough to bridge the gap), dropping to
-REPEAT_TIMEOUT_S once a repeat is actually seen, which is where a quick
-release matters. Tune with --tap-grace / --key-timeout if your terminal's
-repeat settings differ; over SSH they are your LOCAL terminal's.
-
-One consequence worth knowing: a single tap still commands motion for up to
---tap-grace seconds, because at that moment a tap and a hold are
-indistinguishable. Let go and it stops; hit SPACE to cut it immediately.
-
-WHY THIS EXISTS, beyond convenience: it is the control experiment for the
-gamepad. Every flag, and the entire gait -> IK -> servo bus path, is
-qbi_controller_teleop's own -- this module contributes nothing but a
-different source of two floats and two button edges. So if a motion looks
-wrong here too, the gamepad and joystick_handler are ruled out and the
-cause is downstream; if it only looks wrong with the pad, it is upstream.
-
-KeyboardHandler duck-types JoystickHandler (connected / axis / was_pressed
-/ start / stop), which is why no logic is duplicated: teleop's main() takes
-it as `input_handler` and is otherwise unchanged.
-
-SAFETY: dry run unless you pass --hardware.
+The robot stands still with nothing pressed; --march-in-place keeps the legs
+stepping, for watching a foot lift. Dry run unless --hardware.
 """
 
 import argparse
 import select
+import signal
 import sys
 import termios
 import time
 import tty
 
-from qbi.behavior.controller import main as teleop_main
+from qbi import params
+from qbi.behavior.controller import RobotController
 
-# Movement keys -> (stick axis, value at FULL authority, is-a-gesture).
-# GaitEngine's locomotion_smoothing ramps them in over ~10 ticks, so a
-# keypress behaves like pushing a stick to its stop rather than a step change
-# at the servos.
-#
-# The values here are STICK values, not robot directions: this handler's job
-# is to look like a gamepad, and RobotController owns every sign conversion
-# from a stick to a body axis. So "a" is left_x = -1 for the same reason a
-# physical stick pushed left reads -1, and what that then MEANS (strafe left
-# when walking, roll left when posing) is decided in exactly one place.
-#
-# The third field is the L2 modifier. A terminal cannot report a held
-# modifier key, so the gesture keys carry it themselves: pressing one is
-# indistinguishable, downstream, from holding L2 and pushing that stick.
+# Movement key -> (stick axis, value, implies l2). Values are STICK values
+# (+1 up / right); RobotController owns every stick -> body-axis sign.
+# GaitEngine's smoothing ramps them in, so a press acts like pushing a stick
+# to its stop.
 MOVEMENT_KEYS = {
     #      axis        value   pose?
     "w": ("left_y",    +1.0,   False),   # walk forward
@@ -106,14 +72,12 @@ MOVEMENT_KEYS = {
     "o": ("right_x",   +1.0,   True),    # rotate right
 }
 
-# How long one press stays live before auto-repeat has proved itself. Must
-# exceed the terminal's repeat DELAY (X11 default 0.5s) or a held key
-# stutters at the start of every move.
+# How long one press stays live before auto-repeat has started. Must exceed
+# the terminal's repeat delay (X11 default 0.5s) or a held key stutters.
 TAP_GRACE_S = 0.55
 
-# How long after the last repeat to declare the key released. Only used once
-# repeats are confirmed, where the terminal is sending ~30/s, so this can be
-# short -- it is the stop latency you actually feel.
+# How long after the last repeat a key counts as released, once repeats are
+# confirmed (~30/s). This is the stop latency you feel.
 REPEAT_TIMEOUT_S = 0.12
 
 # Two characters closer together than this mean auto-repeat has started.
@@ -128,14 +92,9 @@ KEY_HELP = """
 
 
 class KeyboardHandler:
-    """Stdin, shaped like a gamepad.
-
-    Deliberately exposes only what RobotController._read_input() actually
-    touches: `connected`, `axis()` for left_x/left_y/right_x, `button()` for
-    the L2 pose modifier, `was_pressed()` for cross/circle/options, plus
-    start/stop. Anything richer would be inventing a contract the controller
-    never asked for.
-    """
+    """Stdin, shaped like the pad RobotController reads: `connected`,
+    `axis()`, `button("l2")`, `was_pressed()` for cross/circle/options, and
+    start/stop."""
 
     def __init__(self, verbose=True, tap_grace=TAP_GRACE_S,
                  key_timeout=REPEAT_TIMEOUT_S):
@@ -144,13 +103,13 @@ class KeyboardHandler:
         self.key_timeout = key_timeout
 
         self._held = None          # movement key currently considered down
-        self._last_char_t = 0.0    # when we last saw that key
+        self._last_char_t = 0.0    # when that key last arrived
         self._repeating = False    # has auto-repeat been confirmed?
         self._edges = set()
         self._fd = None
         self._saved = None
 
-    # -- the JoystickHandler surface ---------------------------------------
+    # -- the pad surface ---------------------------------------------------
 
     @property
     def connected(self):
@@ -159,19 +118,14 @@ class KeyboardHandler:
     def start(self):
         """Put the terminal in cbreak so keys arrive without Enter.
 
-        cbreak, NOT raw: raw would also swallow Ctrl-C and turn off the
-        newline translation the status line depends on. cbreak drops line
-        buffering and echo and leaves both alone.
-
-        tty.setcbreak defaults to TCSAFLUSH, so anything typed BEFORE this
-        point is discarded. That is wanted: keys mashed while the bus was
-        opening should not become the robot's first command. Wait for
-        "keyboard ready" before typing.
+        cbreak, not raw: raw would swallow Ctrl-C and the newline
+        translation the status line needs. setcbreak flushes pending input,
+        so keys typed while the bus was opening are discarded on purpose.
         """
         if not sys.stdin.isatty():
             print("!! stdin is not a terminal -- no keyboard control.\n"
                   "   Run this in a real terminal (not a pipe), or use "
-                  "qbi_controller_teleop --stride/--turn for open loop.")
+                  "--stride/--turn/--strafe for open loop.")
             return False
         self._fd = sys.stdin.fileno()
         self._saved = termios.tcgetattr(self._fd)
@@ -181,7 +135,7 @@ class KeyboardHandler:
         return True
 
     def stop(self):
-        """Always restore the terminal -- a half-raw shell is unusable."""
+        """Restore the terminal. Safe to call more than once."""
         if self._saved is not None and self._fd is not None:
             termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved)
         self._saved = None
@@ -193,7 +147,7 @@ class KeyboardHandler:
         return value if axis == name else 0.0
 
     def button(self, name):
-        """Only l2 is real here -- it is implied by the gesture keys."""
+        """Only l2 exists here, implied by the gesture keys."""
         self._pump()
         if name != "l2" or self._held is None:
             return False
@@ -210,17 +164,12 @@ class KeyboardHandler:
     # -- internals ---------------------------------------------------------
 
     def _pump(self):
-        """Drain stdin, then expire the held key if the repeats stopped.
+        """Drain stdin (non-blocking), then expire the held key if the
+        repeats stopped.
 
-        Draining keeps only the LAST movement character: a held key floods
-        ~30/s and the control loop runs at 50Hz, so anything else would
-        build a backlog and leave the robot acting on keys pressed seconds
-        ago. Discrete keys (t, b, q, SPACE) are still handled individually --
-        those are events, not a held state.
-
-        Called from both axis() and was_pressed() rather than on a timer:
-        it is a non-blocking select, so draining an already-empty stdin
-        costs nothing and neither caller has to know who polls first.
+        Only the LAST movement character counts, so a ~30/s repeat stream
+        never builds a backlog of stale commands. Discrete keys are handled
+        one by one.
         """
         now = time.monotonic()
         seen = None
@@ -245,13 +194,9 @@ class KeyboardHandler:
                 self._release()
 
     def _note_key(self, key, now):
-        """Record a movement character as the currently-held key.
-
-        A repeat only counts if it is the SAME key arriving again soon; a
-        different key restarts the grace period, so switching direction
-        never inherits the old key's short timeout and stutters before
-        auto-repeat has got going.
-        """
+        """Record a movement character as the held key. Only the same key
+        arriving again soon counts as a repeat; a different key restarts the
+        grace period instead of inheriting the short repeat timeout."""
         self._repeating = (key == self._held
                            and (now - self._last_char_t) <= REPEAT_DETECT_S)
         self._held = key
@@ -263,37 +208,195 @@ class KeyboardHandler:
 
     def _discrete(self, key):
         if key == " ":
-            self._release()              # panic stop, don't wait for expiry
+            self._release()              # stop now, don't wait for expiry
         elif key == "t":
-            self._edges.add("cross")     # what the pad calls stand/sit
+            self._edges.add("cross")     # stand / sit
         elif key == "b":
-            self._edges.add("circle")    # what the pad calls bark
+            self._edges.add("circle")    # bark
         elif key == "q":
-            self._edges.add("options")   # what the pad calls relax-and-quit
+            self._edges.add("options")   # quit
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        description="Walk QBi from the keyboard (50 Hz gait loop).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__)
+    p.add_argument("--hardware", action="store_true",
+                   help="drive the real servos (default is a dry run)")
+    p.add_argument("--no-safety", action="store_true",
+                   help="disable the safety monitor entirely (not recommended)")
+    p.add_argument("--no-runstop", action="store_true",
+                   help="drive the servos WITHOUT the button runstop daemon "
+                        "(bench only; same as QBI_NO_RUNSTOP=1)")
+    p.add_argument("--retry-after", type=float, default=60.0, metavar="SEC",
+                   help="seconds to stay relaxed after a fault (default 60)")
+    p.add_argument("--max-retries", type=int, default=3,
+                   help="give up after this many faults (default 3)")
+    p.add_argument("--stride", type=float, default=0.0, metavar="X",
+                   help="open-loop forward speed -1..1, used when stdin is "
+                        "not a terminal")
+    p.add_argument("--turn", type=float, default=0.0, metavar="X",
+                   help=f"open-loop turn rate -1..1, + is RIGHT; full is "
+                        f"{params.MAX_TURN_DEG:g}deg of body yaw per step "
+                        f"cycle")
+    p.add_argument("--strafe", type=float, default=0.0, metavar="X",
+                   help="open-loop sideways speed -1..1, + is LEFT")
+    p.add_argument("--no-voice", action="store_true",
+                   help="skip the speaker entirely -- a bark then just prints")
+    p.add_argument("--stand", action="store_true",
+                   help="start standing instead of sitting")
+    p.add_argument("--stand-height", type=float,
+                   default=params.STAND_HEIGHT_MM, metavar="MM",
+                   help=f"body height when standing "
+                        f"(default {params.STAND_HEIGHT_MM:.0f}mm)")
+    p.add_argument("--body-shift-y-mm", type=float,
+                   default=params.BODY_SHIFT_Y_MM, metavar="MM",
+                   help=f"how far the body leans sideways, away from the "
+                        f"lifting foot; a centred CoM sits exactly on every "
+                        f"support-triangle edge. 0 disables it "
+                        f"(default {params.BODY_SHIFT_Y_MM:.0f}mm)")
+    p.add_argument("--stance-x-offset-mm", type=float,
+                   default=params.STANCE_X_OFFSET_MM, metavar="MM",
+                   help=f"where each foot plants relative to its hip_aa axis "
+                        f"(+forward) "
+                        f"(default {params.STANCE_X_OFFSET_MM:+.0f}mm)")
+    p.add_argument("--gait", default=params.GAIT, choices=("walk", "trot"),
+                   help=f"walk = 4-beat crawl, three feet always down. "
+                        f"trot = diagonal pairs, only two feet down, so it "
+                        f"rocks. Default {params.GAIT}")
+    p.add_argument("--march-in-place", dest="march_in_place",
+                   action="store_true", default=params.MARCH_IN_PLACE,
+                   help="keep the legs cycling with nothing commanded (a "
+                        "tuning aid: a repeatable foot lift to watch). "
+                        f"Default {params.MARCH_IN_PLACE}")
+    p.add_argument("--no-march-in-place", dest="march_in_place",
+                   action="store_false",
+                   help="stand still when nothing is commanded")
+    p.add_argument("--no-sync", action="store_true",
+                   help="disable coordinated motion (each joint's own "
+                        "Goal_Velocity so all finish together); without it "
+                        "the foot bows off its path mid-swing")
+    p.add_argument("--speed", type=int, default=None, metavar="N",
+                   help="servo Goal_Velocity; 0 = unlimited (the default). "
+                        "A positive value SLOWS the joints and will make a "
+                        "trot stutter")
+    p.add_argument("--ramp", type=float, default=1.5, metavar="SEC",
+                   help="ease from the servos' measured pose into the gait "
+                        "over this long at startup (default 1.5, 0 = off)")
+    p.add_argument("--duration", type=float, default=None, metavar="SEC",
+                   help="stop automatically after this long")
+    p.add_argument("--port", default=params.SERIAL_PORT)
+    p.add_argument("--servo-log", metavar="PATH", default=None,
+                   help="write every servo telemetry sample to this CSV "
+                        "(commanded vs measured angle, load, temperature, "
+                        "faults, failed reads); with --hardware only")
+    p.add_argument("--tap-grace", type=float, default=TAP_GRACE_S,
+                   metavar="SEC",
+                   help=f"how long one key press stays live before "
+                        f"auto-repeat starts (default {TAP_GRACE_S})")
+    p.add_argument("--key-timeout", type=float, default=REPEAT_TIMEOUT_S,
+                   metavar="SEC",
+                   help=f"silence after a repeat that counts as release "
+                        f"(default {REPEAT_TIMEOUT_S})")
+    p.add_argument("--quiet", action="store_true")
+    return p
 
 
 def main(argv=None):
-    """Hand a KeyboardHandler to the real controller and get out of the way."""
-    # Keyboard-only flags are pulled out here; everything else is teleop's,
-    # so its --help stays the single reference for the run options.
-    kb = argparse.ArgumentParser(add_help=False)
-    kb.add_argument("--tap-grace", type=float, default=TAP_GRACE_S,
-                    metavar="SEC")
-    kb.add_argument("--key-timeout", type=float, default=REPEAT_TIMEOUT_S,
-                    metavar="SEC")
-    kb_args, rest = kb.parse_known_args(argv)
-
-    handler = KeyboardHandler(tap_grace=kb_args.tap_grace,
-                              key_timeout=kb_args.key_timeout)
+    args = build_parser().parse_args(argv)
+    pad = KeyboardHandler(verbose=not args.quiet, tap_grace=args.tap_grace,
+                          key_timeout=args.key_timeout)
     try:
-        # Marching in place follows params.MARCH_IN_PLACE (off), as in
-        # qbi_controller_teleop; --march-in-place turns it on for a run.
-        return teleop_main(rest, input_handler=handler)
+        return _run(args, pad)
     finally:
-        # teleop_main stops the handler itself, but only once it has got as
-        # far as building one. An early bail (bad port, safety refusing to
-        # start) would otherwise leave the terminal in cbreak.
-        handler.stop()
+        pad.stop()                 # never leave the terminal in cbreak
+
+
+def _run(args, pad):
+    pad.start()
+
+    driver = None
+    if args.hardware:
+        from qbi.hardware.servo_driver import ServoDriver
+        driver = ServoDriver(
+            port=args.port,
+            speed=params.SERVO_SPEED if args.speed is None else args.speed,
+            verbose=not args.quiet,
+            runstop=not args.no_runstop)
+        try:
+            driver.open()
+        except Exception as exc:
+            print(f"Could not open the servo bus on {args.port}: {exc}")
+            print("Fix the connection, or drop --hardware for a dry run.")
+            return 1
+
+    # One Voice for the process, shared by the safety monitor and the
+    # controller, so they do not race for the ALSA device. Built in a dry
+    # run too: it only reads /proc/asound/cards.
+    voice = None
+    if not args.no_voice:
+        from qbi.monitor.voice import Voice
+        voice = Voice(verbose=not args.quiet)
+
+    monitor = None
+    if args.hardware and not args.no_safety:
+        from qbi.monitor.safety import SafetyMonitor
+        monitor = SafetyMonitor(driver=driver,
+                                voice=voice,
+                                retry_after_s=args.retry_after,
+                                max_retries=args.max_retries,
+                                verbose=not args.quiet)
+        if not monitor.start():
+            print("Refusing to start -- see the fault above.")
+            driver.close()
+            return 2
+
+    servo_log = None
+    if args.servo_log:
+        if driver is None:
+            print("--servo-log needs --hardware (a dry run reads no servos); "
+                  "ignoring it")
+        else:
+            from qbi.monitor.servo_log import ServoLog
+            servo_log = ServoLog(args.servo_log, driver.joint_names,
+                                 driver.servo_ids,
+                                 to_degrees=driver.steps_to_degrees)
+            print(f"Servo telemetry -> {args.servo_log}")
+
+    controller = RobotController(driver=driver, pad=pad,
+                                 monitor=monitor, servo_log=servo_log,
+                                 stand_height=args.stand_height,
+                                 body_shift_y_mm=args.body_shift_y_mm,
+                                 stance_x_offset_mm=args.stance_x_offset_mm,
+                                 ramp_seconds=args.ramp,
+                                 sync_moves=not args.no_sync,
+                                 gait=args.gait,
+                                 march_in_place=args.march_in_place,
+                                 voice=voice,
+                                 verbose=not args.quiet)
+    controller.manual_stride = args.stride
+    controller.manual_turn = args.turn
+    controller.manual_strafe = args.strafe
+    if args.stand or args.stride or args.turn or args.strafe:
+        controller.gait.set_stand(True)
+
+    # SIGTERM lands the robot the same way Ctrl+C does.
+    signal.signal(signal.SIGTERM, lambda *_: setattr(controller, "running", False))
+
+    try:
+        controller.run(duration=args.duration)
+        controller.sit_and_stop()
+    finally:
+        if servo_log:
+            servo_log.close()
+            print(f"Servo telemetry: {servo_log.rows} rows in {servo_log.path}")
+        if driver:
+            # After a fault torque is already off; don't reopen the bus to
+            # relax again.
+            driver.close(relax=not controller.relaxed)
+
+    return 2 if controller.halted else 0      # non-zero = ended in a fault
 
 
 if __name__ == "__main__":

@@ -1,28 +1,24 @@
 #!/usr/bin/env python3
-"""Leg poser: pick a leg pose in the browser, check it, then EXECUTE it.
+"""Leg poser: plan a leg pose in the browser, check it, then EXECUTE it.
 
-    python3 qbi.calibration/qbi_leg_poser.py                        # simulated servos
-    python3 qbi.calibration/qbi_leg_poser.py --hardware --legs FL   # the real FL leg
+    python3 -m qbi.apps.leg_poser                        # simulated servos
+    python3 -m qbi.apps.leg_poser --hardware --legs FL   # the real FL leg
 
-then open  http://<pi>:8083  (e.g. http://10.1.10.208:8083) on your laptop.
+then open  http://<pi>:8083  on a laptop.
 
-Nothing moves while you plan: drag the foot, click a preset or nudge a
-joint, and the page shows the leg as it is (grey) and as planned (blue),
-with each joint's angle against its range. EXECUTE moves the leg's three
-joints together over "move time"; a plan with any joint out of range cannot
-be executed. RELAX turns torque off (the leg drops). Ctrl-C in the terminal
-stops the server and relaxes every servo.
+Nothing moves while planning: drag the foot, click a preset or nudge a joint,
+and the page draws the leg as it is (grey) and as planned (blue). EXECUTE
+moves every planned leg's joints together over "move time"; a plan with any
+joint out of range cannot be executed. RELAX ALL turns torque off (the robot
+drops). Ctrl-C stops the server and relaxes every servo.
 
-Foot dragging and the presets switch on per leg only when its calibration
-puts zero where the IK expects it (knee straight, thigh straight down);
-until then the page works in joints-only mode and says why.
+Foot dragging and presets switch on per leg only when its calibration records
+put zero where the IK expects it (knee straight, thigh straight down);
+otherwise the page works joints-only and says why. Ranges are the measured
+stops minus --margin, as in qbi.calibration.jog. Logic lives in
+qbi.calibration.pose_session; this file is the HTTP server.
 
-Without --hardware it runs on a simulated bus, so the page can be tried with
-the robot off. Ranges come from qbi.calibration/leg_calibration/<LEG>.json minus
---margin (default 5 deg), exactly as in qbi_jog_joint.py. Saved poses go to
-qbi.calibration/poses.json.
-
-No login: anyone on the network who can reach the port can move the leg.
+No login: anyone who can reach the port can move the legs.
 """
 
 import argparse
@@ -32,10 +28,9 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from qbi import params  # noqa: E402
-from qbi.calibration.pose_session import PoseSession, SimDriver  # noqa: E402
-from qbi.calibration.jog import load_limits  # noqa: E402
-from qbi import paths
+from qbi import params, paths
+from qbi.calibration.jog import load_limits
+from qbi.calibration.pose_session import PoseSession, SimDriver
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "leg_poser.html"

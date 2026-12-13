@@ -1,59 +1,33 @@
 """Half-duplex direction control for the servo bus.
 
-The STS3215 bus is a single wire that both ends take turns driving. Something
-has to decide who is driving it right now:
+The STS3215 bus is one wire that we and the servos take turns driving.
 
-**USB adapter** (`/dev/ttyUSB*`) -- the adapter chip does this itself in
-hardware, and never echoes what we send back at us. Nothing to do:
-`NullDirection`.
+USB adapter (`/dev/ttyUSB*`): the adapter switches direction in hardware and
+does not echo our bytes back. Nothing to do: `NullDirection`.
 
-**QBi_PHAT over the Pi's UART** (`/dev/ttyAMA0`, GPIO14/15) -- the bus is
-5 V, pulled up by R25 (10k) and clamped by D4. Two NXU0101 single-bit
-translators sit between it and the Pi's 3.3 V pins:
+QBi_PHAT over the Pi's UART (`/dev/ttyAMA0`, GPIO14/15): the 5 V bus sits
+behind two NXU0101 translators. U8 drives Pi TX onto the bus while BUS_DIR
+(GPIO17, params.BUS_DIRECTION_GPIO) is HIGH and is high-Z while it is LOW;
+U9 passes the bus to Pi RX all the time. R22 holds BUS_DIR low at boot, so
+the bus starts released. `GpioDirection` drives BUS_DIR, which means:
 
-    U8 (TX)  Pi TXD -> bus, output-enable on BUS_DIR
-    U9 (RX)  bus -> Pi RXD, always enabled
-
-BUS_DIR is GPIO17 (J1 pin 11; params.BUS_DIRECTION_GPIO). Software owns the
-turnaround:
-
-    BUS_DIR HIGH -> U8 drives the bus          (we transmit)
-    BUS_DIR LOW  -> U8 output is high-Z        (a servo may reply)
-
-R22 (100k) holds BUS_DIR low while the Pi boots, so the bus starts released.
-Two consequences follow from the schematic and both are handled here:
-
-1. The flip to LOW must land AFTER our last stop bit is physically on the
-   wire and BEFORE the servo starts answering. PortHandler times the release
-   from the packet's wire time; `Return_Delay_Time` on the servo buys room
-   for the second half.
-
-2. **We hear ourselves.** U9 passes the bus to the Pi's RX all the time, and
-   U8 is driving the bus while we transmit -- so every byte we send lands
-   back in our own RX buffer. It has to be consumed before the real reply is
-   read, hence `echoes`.
-
-V1 board history: an SN74AHCT126 with OE on GPIO4 and a 1k/2k RX divider,
-whose marginal receive levels are what QBi_PHAT replaced.
+1. The release (BUS_DIR low) must come after our last stop bit is on the
+   wire and before the servo starts replying. PortHandler times it.
+2. We hear ourselves: U9 feeds every byte we send back into our RX buffer,
+   so it must be consumed before the reply is read (`echoes`).
 """
 
 from qbi import params
 
-# GPIO level meanings, named so call sites don't read as magic numbers.
 TRANSMIT = 1
 RECEIVE = 0
 
 
 class BusDirection:
-    """No-op base: a bus that manages its own direction.
-
-    Also the USB-adapter implementation, since there the adapter chip does
-    everything and there is genuinely nothing for us to do.
-    """
+    """A bus that manages its own direction: every hook is a no-op."""
 
     #: True when transmitting feeds our own bytes back into RX.
     echoes = False
-    name = "auto"
 
     @property
     def available(self):
@@ -71,47 +45,30 @@ class BusDirection:
     def close(self):
         """Release any resources and leave the bus free."""
 
-    def __enter__(self):
-        return self.open()
-
-    def __exit__(self, exc_type, exc, tb):
-        self.close()
-        return False
-
-    def describe(self):
-        return f"{self.name} (no direction control needed)"
-
 
 class NullDirection(BusDirection):
-    """Explicit alias for the USB path, so call sites read clearly."""
-
-    name = "usb"
+    """The USB adapter: direction is handled in hardware."""
 
 
 class GpioDirection(BusDirection):
-    """Drives the bus driver's output-enable (U8 on QBi_PHAT) from a Pi GPIO.
+    """Drives U8's output-enable (BUS_DIR) from a Pi GPIO via lgpio.
 
-    Idles in RECEIVE. That matters on both ends of the object's life: a bus
-    left in TRANSMIT is a bus no servo can answer on, so a crash or a plain
-    forgotten close() would silently wedge every read.
+    Idles in RECEIVE: a bus left in TRANSMIT is one no servo can answer on.
     """
 
     echoes = True
-    name = "uart"
 
-    def __init__(self, gpio=None, chip=None, verbose=True):
-        self.gpio = params.BUS_DIRECTION_GPIO if gpio is None else gpio
-        self.chip = params.BUS_DIRECTION_CHIP if chip is None else chip
+    def __init__(self, verbose=True):
+        self.gpio = params.BUS_DIRECTION_GPIO
+        self.chip = params.BUS_DIRECTION_CHIP
         self.verbose = verbose
         self._handle = None
         self._import_error = None
-
         try:
             import lgpio
             self._lgpio = lgpio
         except ImportError as exc:
-            # Constructing never raises -- callers check .available, matching
-            # every other driver in this repo. open() is where it becomes fatal.
+            # Construction never raises (callers check .available); open() does.
             self._lgpio = None
             self._import_error = exc
 
@@ -126,10 +83,8 @@ class GpioDirection(BusDirection):
     def open(self):
         """Claim the pin as an output, idling in RECEIVE.
 
-        Unlike most drivers here this DOES raise when it can't work. A servo
-        bus with no direction control doesn't degrade gracefully -- it puts
-        garbage on the wire and reports it as a dozen unrelated read errors.
-        Failing loudly here is far cheaper to debug.
+        Raises when it cannot: a bus without direction control puts garbage
+        on the wire and shows up as a dozen unrelated read errors.
         """
         if self._handle is not None:
             return self
@@ -165,12 +120,6 @@ class GpioDirection(BusDirection):
         if self._handle is not None:
             self._lgpio.gpio_write(self._handle, self.gpio, RECEIVE)
 
-    def read_level(self):
-        """Current pin level -- for the bring-up diagnostic."""
-        if self._handle is None:
-            return None
-        return self._lgpio.gpio_read(self._handle, self.gpio)
-
     def close(self):
         if self._handle is None:
             return
@@ -184,35 +133,14 @@ class GpioDirection(BusDirection):
         finally:
             self._handle = None
 
-    def describe(self):
-        return (f"uart half-duplex, BUS_DIR on GPIO{self.gpio} "
-                f"(gpiochip{self.chip})")
 
-
-def for_port(port_name, gpio=None, chip=None, transport="auto",
-             verbose=True):
-    """Pick the right direction strategy for a serial device.
-
-    `transport` is "auto" (decide from the device name), "usb", or "uart".
-    Auto-detection exists so that plugging the USB adapter back in and
-    passing --port /dev/ttyUSB0 just works, with no other flags. gpio/chip
-    default to params.BUS_DIRECTION_GPIO / BUS_DIRECTION_CHIP.
-    """
-    transport = (transport or "auto").lower()
-
-    if transport == "usb":
-        return NullDirection()
-    if transport == "uart":
-        return GpioDirection(gpio=gpio, chip=chip, verbose=verbose)
-    if transport != "auto":
-        raise ValueError(f"unknown transport {transport!r}, "
-                         f"expected auto/usb/uart")
-
+def for_port(port_name, verbose=True):
+    """The direction strategy for a serial device, picked from its name, so
+    `--port /dev/ttyUSB0` works with no other flags."""
     name = str(port_name)
     if "ttyUSB" in name or "ttyACM" in name:
         return NullDirection()
     if "ttyAMA" in name or "ttyS" in name or "serial" in name:
-        return GpioDirection(gpio=gpio, chip=chip, verbose=verbose)
-
-    # Unrecognised (a pty in a test, say): assume the safe, no-op option.
+        return GpioDirection(verbose=verbose)
+    # Unrecognised (a pty in a test, say): the no-op option.
     return NullDirection()

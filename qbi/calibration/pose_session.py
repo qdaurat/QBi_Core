@@ -1,16 +1,14 @@
-"""Backend of the leg poser (qbi_leg_poser.py): plan a leg pose, check it,
-then execute it. No HTTP, no browser -- the page only draws what this
-returns, so every number on screen comes from here and is testable.
+"""Backend of the leg poser: plan a leg pose, check it, execute it.
 
-A plan is made either from JOINT angles (always) or from a FOOT position
-(only in foot mode, which needs the IK zeros to be right -- see
-foot_mode()). Either way the answer is the same shape: the three joint
-angles, the leg's points to draw, and a list of problems. Execute refuses
-any plan with a problem.
+No HTTP here: qbi.apps.leg_poser's page only draws what this returns, so
+every number on screen is testable.
 
-Limits, live readings, which joints are powered and the raw step writes all
-come from qbi.calibration.jog.JogSession, so the poser and the jog screen
-cannot disagree about where a joint may go.
+A plan comes from JOINT angles (always) or a FOOT position (only in foot
+mode, see PoseSession.foot_mode). Either way the answer has the three joint
+angles, the leg's points to draw and a list of problems; execute refuses any
+plan with a problem. Limits, live readings, which joints are powered and the
+raw step writes all come from qbi.calibration.jog.JogSession, so the poser
+and the jog screen agree on where a joint may go.
 """
 
 import json
@@ -22,7 +20,7 @@ from types import SimpleNamespace
 
 from qbi import params
 from qbi.hardware.ik import QBiKinematics
-from qbi.calibration.jog import JogSession, to_logical, to_steps
+from qbi.calibration.jog import JogSession, to_steps
 
 L1, L2, L3 = params.HIP_LINK_MM, params.THIGH_MM, params.SHIN_MM
 JOINTS = params.JOINT_TYPES                       # hip_aa, hip_fe, knee
@@ -32,22 +30,22 @@ SETTLE_S = 0.3
 OFF_WARN_DEG = 3.0
 POLL_S = 0.2
 
-# Foot mode needs zero at the IK's zero: knee 0 = straight (it only folds
-# forward, so its upper stop sits near 0) and hip_fe 0 = thigh straight
-# down (it swings ~90 back from there). A record that misses these was
-# zeroed somewhere else -- typically halfway between the stops.
+# Foot mode needs the records to put zero at the IK's zero: the knee only
+# folds forward from straight, so its upper stop sits near KNEE_STRAIGHT_DEG,
+# and hip_fe swings ~90 back from the vertical thigh.
 KNEE_UPPER_STOP_MAX_DEG = 15.0
 HIP_FE_UPPER_STOP_MIN_DEG = 60.0
 
 
 def outboard(leg):
+    """+1 on the left legs, -1 on the right: the sign of y pointing away from the body."""
     return -1.0 if leg in (1, 3) else 1.0
 
 
 def leg_points(leg, angles):
     """Forward kinematics in the IK's hip frame (mm, x fwd, y left, z up).
-    Returns hip, end of the hip link, knee and foot -- the inverse of
-    QBiKinematics.solve_leg_ik, pinned by test_leg_poser."""
+    Returns hip, end of the hip link, knee and foot: the inverse of
+    QBiKinematics.solve_leg_ik."""
     t1, t2, t3 = (math.radians(a) for a in angles)
     c1, s1 = math.cos(t1), math.sin(t1)
 
@@ -108,6 +106,8 @@ class SimDriver:
 
 
 class PoseSession:
+    """One poser session: planning, checks, execute/relax/resume and saved poses."""
+
     def __init__(self, driver, limits, legs, poses_file, hardware,
                  sleep=time.sleep):
         self.jog = JogSession(driver, limits, legs, sleep=sleep)
@@ -162,7 +162,7 @@ class PoseSession:
             if knee[1] > params.KNEE_STRAIGHT_DEG + KNEE_UPPER_STOP_MAX_DEG:
                 reasons.append(f"knee opens to {knee[1]:.0f} deg, past its straight-leg "
                                f"{params.KNEE_STRAIGHT_DEG:.0f} -- its "
-                               "zero is not the straight leg (halfway?)")
+                               "zero is not the straight leg")
             if hip_fe[1] < HIP_FE_UPPER_STOP_MIN_DEG:
                 reasons.append(f"hip_fe only swings {hip_fe[1]:.0f} deg back from "
                                "'straight down' -- its zero is not the vertical thigh")
@@ -367,13 +367,8 @@ class PoseSession:
             })
         return {"legs": legs, "hardware": self.hardware, "busy": self.busy,
                 "relaxed": self.relaxed, "runstop": bool(self.driver.runstopped),
-                "runstop_clear": bool(getattr(self.driver, "runstop_clear", True)),
+                "runstop_clear": bool(self.driver.runstop_clear),
                 "last": self.last, "poses": self.poses(),
                 "geometry": {"L1": L1, "L2": L2, "L3": L3,
                              "body_length": params.BODY_LENGTH_MM,
                              "body_width": params.BODY_WIDTH_MM}}
-
-
-def logical_now(session, i):
-    """Convenience for tests: a joint's commanded angle."""
-    return to_logical(i, session.jog.steps[i])

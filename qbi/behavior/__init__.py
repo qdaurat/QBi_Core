@@ -1,1 +1,1 @@
-"""High-level QBi behaviors built on the vision + gait modules."""
+"""The 50 Hz control loop (RobotController) and the person-following behavior."""

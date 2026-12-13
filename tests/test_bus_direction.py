@@ -1,18 +1,9 @@
-#!/usr/bin/env python3
-"""Half-duplex transport tests. No serial port, no GPIO, no robot.
+"""Half-duplex servo bus tests: direction strategy and the write turnaround.
 
-    python3 qbi_dev_tests/test_bus_direction.py
-
-The turnaround is pure sequencing -- take the bus, write, drain, release,
-swallow the echo -- so a fake serial port that records the order of events
-tests it completely. That matters because the real failure mode (releasing
-the bus a few microseconds early) corrupts packets in a way that surfaces as
-a dozen unrelated-looking read errors somewhere else entirely.
+The turnaround is pure sequencing (take the bus, write, wait, release,
+swallow the echo), so a fake serial port that logs events tests it fully.
+Getting it wrong shows up on the robot as unrelated-looking read errors.
 """
-
-import sys
-from pathlib import Path
-
 
 from qbi.hardware.feetech.bus_direction import (
     BusDirection, GpioDirection, NullDirection, RECEIVE, TRANSMIT, for_port)
@@ -101,7 +92,7 @@ def order(events):
 # -- strategy selection ---------------------------------------------------
 
 def test_usb_port_gets_no_direction_control():
-    """Plugging the old adapter back in must need no extra flags."""
+    """The USB adapter needs no extra flags."""
     strategy = for_port("/dev/ttyUSB0")
     assert isinstance(strategy, NullDirection)
     assert strategy.echoes is False, "the USB adapter does not echo"
@@ -111,20 +102,6 @@ def test_uart_port_gets_gpio_direction():
     strategy = for_port("/dev/ttyAMA0", verbose=False)
     assert isinstance(strategy, GpioDirection)
     assert strategy.echoes is True, "half-duplex over the PCB hears itself"
-
-
-def test_transport_can_be_forced_either_way():
-    assert isinstance(for_port("/dev/ttyAMA0", transport="usb"), NullDirection)
-    assert isinstance(for_port("/dev/ttyUSB0", transport="uart", verbose=False),
-                      GpioDirection)
-
-
-def test_unknown_transport_is_rejected():
-    try:
-        for_port("/dev/ttyAMA0", transport="carrier-pigeon")
-    except ValueError:
-        return
-    raise AssertionError("an unknown transport should not be silently accepted")
 
 
 def test_unrecognised_device_defaults_to_safe_option():
@@ -146,9 +123,8 @@ def test_bus_is_held_for_the_whole_write():
     assert take < write < release, (
         f"bus must be taken before the write and released after it, "
         f"got {steps}")
-    # The half-duplex path must NOT use tcdrain: measured on the Pi 5 it
-    # returns ~3ms after a 60us packet, holding the bus so long that every
-    # servo reply started inside the window and was crushed.
+    # No tcdrain on the half-duplex path: on the Pi 5 it returns ~3ms late,
+    # holding the bus over the servo's reply.
     assert "flush" not in steps, "tcdrain used on the half-duplex path"
 
 
@@ -181,8 +157,8 @@ def test_stale_rx_is_cleared_before_taking_the_bus():
 
 
 def test_echo_is_consumed_so_it_cannot_be_read_as_the_reply():
-    """The load-bearing one. Our own bytes come back; if they aren't
-    swallowed, the next read returns our packet instead of the servo's."""
+    """Our own bytes come back; unswallowed, the next read would return our
+    packet instead of the servo's reply."""
     packet = b"\xff\xff\x0b\x04\x02\x38\x02\xb4"
     reply = b"\xff\xff\x0b\x04\x00\x11\x22\x33"
     handler, port, _ = build(echo=True, reply=reply)
@@ -216,8 +192,7 @@ def test_short_echo_is_counted_not_raised():
 
 
 def test_bus_is_released_even_when_the_write_explodes():
-    """A bus stuck in transmit is a bus no servo can ever answer on, so
-    every later read would fail for reasons pointing nowhere near here."""
+    """A bus stuck in transmit is one no servo can answer on."""
     handler, port, direction = build()
 
     def boom(_data):
@@ -235,8 +210,7 @@ def test_bus_is_released_even_when_the_write_explodes():
 
 
 def test_tx_tail_guard_delays_the_release():
-    """The guard must sit between the drain and the release, and actually
-    take time -- it exists to cover the last stop bit."""
+    """tx_tail_us delays the release and actually takes time."""
     import time
     handler, port, _ = build(tx_tail_us=500.0)
 
@@ -259,16 +233,14 @@ def test_closing_releases_the_bus():
 # -- the real GPIO strategy, without hardware -----------------------------
 
 def test_gpio_direction_constructs_without_lgpio():
-    """Construction never raises -- matches every other driver here."""
-    strategy = GpioDirection(gpio=4, chip=4, verbose=False)
-    assert strategy.gpio == 4 and strategy.chip == 4
+    """Construction never raises, like every other driver here."""
+    strategy = GpioDirection(verbose=False)
     assert strategy.is_open is False
 
 
 def test_port_handler_uses_the_configured_direction_pin():
-    """PortHandler must take the pin from params, not for_port's GPIO4
-    default -- QBi_PHAT V0 moved BUS_DIR to GPIO17, and toggling the old pin
-    leaves the bus driver off so no servo ever answers."""
+    """The BUS_DIR pin comes from params; toggling any other pin leaves the
+    bus driver off and no servo answers."""
     from qbi import params
     handler = PortHandler(port="/dev/ttyAMA0", verbose=False)
     assert isinstance(handler.direction, GpioDirection)
@@ -279,8 +251,8 @@ def test_port_handler_uses_the_configured_direction_pin():
 
 
 def test_gpio_direction_open_raises_when_unavailable():
-    """A bus with no direction control puts garbage on the wire. It has to
-    fail loudly here rather than degrade into mystery read errors."""
+    """Without direction control open() fails loudly rather than degrading
+    into mystery read errors."""
     strategy = GpioDirection(verbose=False)
     strategy._lgpio = None
     strategy._import_error = ImportError("no lgpio")

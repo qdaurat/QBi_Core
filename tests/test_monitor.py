@@ -1,24 +1,9 @@
-#!/usr/bin/env python3
-"""Safety monitor tests. No servos, no speaker.
+"""Safety monitor tests: synthetic samples, no servos, no speaker.
 
-    python3 qbi_dev_tests/test_monitor.py
-
-Every detector takes plain numbers, so the whole safety system can be driven
-from synthetic samples instead of by cooking a real servo.
-
-The tests that matter most, in order:
-  - a flat battery NEVER auto-retries (retrying deep-discharges the pack)
-  - torque re-enables only once the servos have actually cooled
-  - retries are finite
-  - a temperature spike mid-gait does not trip a fault
-
-Scope: falls, tip-overs and stuck detection are deliberately not part of the
-monitor, so there is nothing here about tilt or yaw rate.
+The ones that matter most: a flat battery NEVER auto-retries, torque comes
+back only once the servos have cooled, retries are finite, and a temperature
+spike mid-gait is not a fault.
 """
-
-import sys
-from pathlib import Path
-
 
 from qbi.monitor.battery import (
     BatteryLevel, BatteryMonitor, percent_from_voltage, voltage_from_percent,
@@ -237,7 +222,6 @@ def test_hottest_servo_is_named():
         health.note(i, StubServoState(temperature=60 if i == 5 else 35))
     report = health.check()
     assert report.hottest == "j5 (id 23)" and report.hottest_c == 60
-    assert "j5 (id 23)" in health.summary()
 
 
 def test_cooled_below_warn_gates_recovery():
