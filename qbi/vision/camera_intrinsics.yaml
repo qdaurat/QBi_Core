@@ -1,0 +1,17 @@
+# Camera intrinsic calibration for Arducam Module 3 Wide
+# Run `python3 -m qbi_factory_setup.qbi_calibrate_camera` to generate real values
+# Seeded from specs: 102° diagonal FOV, 1280x720 resolution
+
+camera_matrix:
+  - [600.0, 0.0, 640.0]
+  - [0.0, 600.0, 360.0]
+  - [0.0, 0.0, 1.0]
+
+distortion_coefficients:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+
+reprojection_error: 0.0
