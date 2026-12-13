@@ -151,7 +151,7 @@ step_boot() {
 # Ubuntu's libcamera 0.2 cannot drive a Pi 5 camera. Raspberry Pi's fork is
 # only packaged for Raspberry Pi OS, so it is built here (~10 min on 3 cores):
 # the PiSP pipeline and the GStreamer plugin only, into ~/.local/libcamera.
-# qbi.apps.demo loads it by itself; other tools need:  source ~/.local/libcamera/env.sh
+# qbi.apps.bark_demo loads it by itself; other tools need:  source ~/.local/libcamera/env.sh
 step_libcamera() {
   say "libcamera $LIBCAMERA_TAG"
   if [ -f "$LIBCAMERA_PREFIX/env.sh" ]; then ok "installed in $LIBCAMERA_PREFIX"; return; fi

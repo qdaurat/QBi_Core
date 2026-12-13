@@ -29,11 +29,11 @@ robot off the ground.
 
 Find, follow, bark (the main demo):
 
-    python3 -m qbi.apps.demo --hardware --stream
+    python3 -m qbi.apps.bark_demo --hardware --stream
 
 Turns around looking for a person, barks when it sees one, eyes follow
 them, walks up, barks again. Video: http://10.1.10.208:8080
-`--max-stride 1.0` = walk faster, `--no-bark` = quiet, Ctrl+C = sit + stop.
+`--max-stride 0.6` = slower, `--no-bark` = quiet, Ctrl+C = sit + stop.
 
 Walk with the keyboard:
 

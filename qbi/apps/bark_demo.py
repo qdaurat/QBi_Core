@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The demo: find a person, look at them, walk up to them, bark.
 
-    python3 -m qbi.apps.demo                 # dry run: no servos
-    python3 -m qbi.apps.demo --stream        # + live video :8080
-    python3 -m qbi.apps.demo --hardware      # really walk
+    python3 -m qbi.apps.bark_demo                 # dry run: no servos
+    python3 -m qbi.apps.bark_demo --stream        # + live video :8080
+    python3 -m qbi.apps.bark_demo --hardware      # really walk
 
 What it does, over and over:
   SEARCHING   nobody in view: turns in place in short bursts, pausing between
@@ -63,7 +63,7 @@ def eye_aim(bearing):
 class FindFollowBark(FollowingPerson):
     """FollowingPerson plus a turning search and eyes that follow the target."""
 
-    def __init__(self, controller, vision, eyes=None, search_turn=0.45,
+    def __init__(self, controller, vision, eyes=None, search_turn=0.8,
                  search_burst_s=1.2, search_pause_s=0.8, **kwargs):
         kwargs.setdefault("bark", True)
         super().__init__(controller, vision, **kwargs)
@@ -177,11 +177,11 @@ def build_parser():
     p.add_argument("--closeness", type=float, default=0.55, metavar="X",
                    help="stop when the person fills this much of the frame "
                         "height, 0..1 (default 0.55)")
-    p.add_argument("--max-stride", type=float, default=0.7, metavar="X",
-                   help="cap on forward speed 0..1 (default 0.7)")
+    p.add_argument("--max-stride", type=float, default=1.0, metavar="X",
+                   help="cap on forward speed 0..1 (default 1.0 = full stride)")
     p.add_argument("--turn-gain", type=float, default=1.6)
-    p.add_argument("--search-turn", type=float, default=0.45, metavar="X",
-                   help="turn speed while searching 0..1, + = right (default 0.45)")
+    p.add_argument("--search-turn", type=float, default=0.8, metavar="X",
+                   help="turn speed while searching 0..1, + = right (default 0.8)")
     p.add_argument("--lost-grace", type=float, default=2.0, metavar="SEC",
                    help="hold still this long after losing someone (default 2)")
     p.add_argument("--rate", type=float, default=8.0, metavar="HZ",

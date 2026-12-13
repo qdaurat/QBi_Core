@@ -4,7 +4,7 @@ Steering is proportional on the vision bearing; approach speed is
 proportional to how far the target's `closeness` (bbox height / frame
 height) is from the setpoint. A lost person makes the robot hold still for
 a grace period rather than charge toward where they were. Barks on
-acquiring someone and again on arriving. Driven by `qbi.apps.demo`.
+acquiring someone and again on arriving. Driven by `qbi.apps.bark_demo`.
 """
 
 import time
@@ -19,7 +19,7 @@ class FollowingPerson:
     """Proportional turn-and-approach controller driven by vision bearing."""
 
     def __init__(self, controller, vision, target_closeness=0.55,
-                 turn_gain=1.6, stride_gain=2.5, max_stride=0.7,
+                 turn_gain=1.6, stride_gain=5.0, max_stride=1.0,
                  lost_grace_s=2.0, bark=False, voice=None, verbose=True):
         self.controller = controller
         self.vision = vision

@@ -11,7 +11,7 @@ import pytest
 from qbi import paths
 
 MODULES = [
-    "qbi.apps.demo",
+    "qbi.apps.bark_demo",
     "qbi.apps.eyes",
     "qbi.apps.eyes_gui",
     "qbi.apps.walk_keyboard",
