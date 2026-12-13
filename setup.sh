@@ -238,13 +238,23 @@ check() {
   for g in dialout i2c audio; do id -nG "$USER" | tr ' ' '\n' | grep -qx "$g" && ok "group $g" || todo "group $g"; done
   say "python"; check_python
   say "boot"
-  grep -qxF "$BEGIN" "$CONFIG" && ok "config.txt QBi block" || todo "config.txt QBi block (./setup.sh boot)"
+  local missing=0 line
+  while IFS= read -r line; do
+    grep -qxF -- "$line" "$CONFIG" || { todo "config.txt lacks: $line"; missing=1; }
+  done < <(printf '%s\n' "$BOOT_BLOCK" | grep -v '^#\|^\[\|^$\|^dtoverlay=$')
+  ((missing)) || ok "config.txt has every QBi setting"
   grep -q "console=serial0" "$CMDLINE" && todo "serial console still on ttyAMA0" || ok "no serial console"
   say "devices"
   for d in /dev/ttyAMA0 /dev/ttyAMA4 /dev/i2c-0 /dev/i2c-1 /dev/i2c-3 /dev/gpiochip4; do
     [ -e "$d" ] && ok "$d" || todo "$d missing (boot config + reboot)"; done
-  for b in 0 3; do i2cdetect -y "$b" 2>/dev/null | grep -q " 3c" && ok "eye panel on i2c-$b" || todo "no eye panel on i2c-$b"; done
-  i2cdetect -y 1 2>/dev/null | grep -q " 40" && ok "INA226 battery monitor (i2c-1 0x40)" || todo "no INA226 on i2c-1"
+  # capture first: grep -q exits early, and under pipefail that reads as a failure
+  local scan
+  for b in 0 3; do
+    scan=$(i2cdetect -y "$b" 2>/dev/null || true)
+    [[ "$scan" == *" 3c"* ]] && ok "eye panel on i2c-$b" || todo "no eye panel on i2c-$b"
+  done
+  scan=$(i2cdetect -y 1 2>/dev/null || true)
+  [[ "$scan" == *" 40"* ]] && ok "INA226 battery monitor (i2c-1 0x40)" || todo "no INA226 on i2c-1"
   say "camera"; check_libcamera
   say "audio"
   grep -qE "USB-Audio|USB Audio|UACDemo" /proc/asound/cards && ok "USB speaker present" || todo "no USB speaker"
@@ -254,7 +264,8 @@ check() {
     elif systemctl is-enabled --quiet "$s" 2>/dev/null; then todo "$s enabled but not running"
     else todo "$s not installed (./setup.sh services)"; fi
   done
-  if systemctl cat qbi-runstop 2>/dev/null | grep -q "dev-gpiochip4.device"; then
+  local unit; unit=$(systemctl cat qbi-runstop 2>/dev/null || true)
+  if [[ "$unit" == *"dev-gpiochip4.device"* ]]; then
     todo "qbi-runstop waits 90 s at boot on dev-gpiochip4.device: re-run ./setup.sh services"; fi
 }
 
