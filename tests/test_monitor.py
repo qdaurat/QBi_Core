@@ -157,6 +157,27 @@ def test_fault_flags_are_surfaced():
     assert "overcurrent" in report.reason
 
 
+def test_overvoltage_from_a_full_battery_only_warns():
+    """A fresh 2S pack (8.3 V) trips the servos' factory 8.0 V flag."""
+    health = ServoHealthMonitor(joint_names=["j0", "j1"])
+    health.note(0, StubServoState(status=0x01, voltage=8.3))
+    report = health.check()
+    assert report.ok, report.reason
+    assert report.high_voltage == [health.label(0)]
+    health.note(0, StubServoState(status=0x01 | 0x08, voltage=8.3))
+    report = health.check()
+    assert not report.ok and "overcurrent" in report.reason
+    assert "overvoltage" not in report.reason
+
+
+def test_overvoltage_above_the_warning_band_is_a_fault():
+    health = ServoHealthMonitor(joint_names=["j0"])
+    health.note(0, StubServoState(status=0x01, voltage=9.0))
+    report = health.check()
+    assert not report.ok and "overvoltage" in report.reason
+    assert report.high_voltage == []
+
+
 def test_silent_servo_detected_only_after_grace():
     """At startup everyone has missed every read -- don't cry wolf."""
     health = ServoHealthMonitor(joint_names=["j0"], dropout_grace_s=5.0)

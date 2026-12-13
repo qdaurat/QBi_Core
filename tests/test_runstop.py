@@ -77,6 +77,24 @@ def test_reader_sees_what_the_writer_publishes():
     assert not ok and "stopped" in why
 
 
+def test_a_writer_paused_mid_write_is_waited_for_not_called_dead():
+    """The daemon can stall a few ms between the two halves of a write
+    (a thread switch); the reader must wait, not report "not running"."""
+    import struct
+    import threading
+    d = fresh_dir()
+    writer = RunstopStateWriter(d)
+    reader = RunstopStateReader(d)
+    assert reader.permits()[0]
+    gen = struct.unpack_from("<I", writer._mm, 8)[0]
+    struct.pack_into("<I", writer._mm, 8, gen + 1)          # mid-write: odd
+    finish = threading.Timer(0.005, lambda: struct.pack_into("<I", writer._mm, 8, gen + 2))
+    finish.start()
+    ok, why = reader.permits()
+    finish.join()
+    assert ok, why
+
+
 def test_no_daemon_means_no_torque():
     reader = RunstopStateReader(fresh_dir())
     ok, why = reader.permits()

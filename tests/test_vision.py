@@ -151,3 +151,23 @@ def test_a_broken_calibration_file_falls_back_to_the_estimate(tmp_path, monkeypa
     monkeypatch.setattr(paths, "CAMERA_INTRINSICS", path)
     K_est, _ = Camera(width=1280, height=720).camera_matrix()
     assert K_est[0, 2] == 640.0
+
+
+# -- vision in its own process -------------------------------------------------
+
+def test_vision_process_hands_over_the_newest_sighting_without_blocking():
+    import multiprocessing as mp
+    import time
+    from qbi.vision.process import VisionProcess
+
+    vp = VisionProcess()
+    assert vp.latest() == (None, float("inf"), 0)       # nothing yet, no wait
+    vp._conn, child = mp.Pipe()
+    now = time.monotonic()
+    child.send(("seen", ("old", now - 1.0, 1)))
+    child.send(("seen", ("new", now - 0.2, 2)))
+    time.sleep(0.05)
+    bearing, age, count = vp.latest()
+    assert (bearing, count) == ("new", 2)
+    assert 0.2 <= age < 1.0
+    assert vp.latest()[0] == "new"                      # kept between polls

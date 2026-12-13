@@ -24,7 +24,6 @@ libcamera, which this script loads itself from ~/.local/libcamera (no
 import argparse
 import os
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -142,26 +141,6 @@ class FindFollowBark(FollowingPerson):
 
 # -- setup -------------------------------------------------------------------
 
-def _pump_stream(behavior, server, duration):
-    """Run the behavior on a thread while this one publishes the annotated
-    camera frames to the MJPEG server."""
-    done = threading.Event()
-
-    def follow():
-        try:
-            behavior.run(duration=duration)
-        finally:
-            done.set()
-
-    thread = threading.Thread(target=follow, daemon=True)
-    thread.start()
-    while not done.wait(0.05):
-        frame = behavior.vision.annotated_frame()
-        if frame is not None:
-            server.publish(frame)
-    thread.join(timeout=2.0)
-
-
 def with_libcamera(argv):
     """Re-run this process with Raspberry Pi's libcamera loaded, if it is
     installed and not loaded yet. LD_LIBRARY_PATH is only read at process
@@ -214,13 +193,17 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
 
-    from qbi.vision.source import VisionSource
+    from qbi.vision.process import VisionProcess
     from qbi.eyes.command_link import EyesClient, start_eyes, stop_eyes
     from qbi.monitor.voice import Voice
     from qbi.vision.camera import CameraError
 
     verbose = not args.quiet
-    vision = VisionSource(rate_hz=args.rate, annotate=args.stream, verbose=verbose)
+    # Vision runs in its own process: in this one it delays the servo bus's
+    # turnaround and servos drop out (see qbi.vision.process).
+    vision = VisionProcess(rate_hz=args.rate,
+                           stream_port=args.port if args.stream else None,
+                           title="QBi find, follow, bark", verbose=verbose)
     if not vision.available:
         print("Person detection unavailable -- install ultralytics first.")
         return 1
@@ -235,11 +218,7 @@ def main(argv=None):
         eyes_proc = start_eyes()
         eyes = EyesClient()
 
-    server = None
     if args.stream:
-        from qbi.vision.stream import MJPEGServer
-        server = MJPEGServer(port=args.port, title="QBi find, follow, bark")
-        server.start()
         print(f"watch at http://<robot>:{args.port}/")
 
     voice = Voice(verbose=verbose)
@@ -273,17 +252,12 @@ def main(argv=None):
                                   bark=not args.no_bark, voice=voice,
                                   verbose=verbose)
         try:
-            if server:
-                _pump_stream(behavior, server, args.duration)
-            else:
-                behavior.run(duration=args.duration)
+            behavior.run(duration=args.duration)
         finally:
             controller.sit_and_stop()
         return 2 if controller.halted else 0
     finally:
         vision.stop()
-        if server:
-            server.stop()
         if eyes is not None:
             eyes.send("neutral")
         stop_eyes(eyes_proc)
