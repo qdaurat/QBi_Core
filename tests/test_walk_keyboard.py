@@ -162,5 +162,5 @@ def test_a_duty_that_lifts_too_many_feet_is_refused():
 def test_reach_check_flags_a_stride_past_the_joint_limits():
     from qbi.behavior.gait_options import reach_margin
     assert reach_margin(_tuning(), ticks=150)[0] > 0
-    margin, where = reach_margin(_tuning("--stride-mm", "80"), ticks=150)
+    margin, where = reach_margin(_tuning("--stride-mm", "120"), ticks=150)
     assert margin < 0 and "hip_fe" in where

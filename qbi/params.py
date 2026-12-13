@@ -144,7 +144,7 @@ GAIT_MIN_FEET_DOWN = {"walk": 3, "trot": 2}
 # down: 0.50 -> 50% in the air, no all-four-down moment; 0.60 -> 40% in the
 # air and 10% all-down after each pair lands. Keep >= 0.5.
 TROT_PHASES = (0.0, 0.5, 0.5, 0.0)
-TROT_DUTY = 0.50
+TROT_DUTY = 0.55
 TROT_FREQ = 1.0          # Hz, one full cycle = both pairs stepped once
 
 # Walk: swing order (phases a quarter cycle apart) and duty >= 0.75, or two

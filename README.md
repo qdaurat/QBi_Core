@@ -67,7 +67,7 @@ lower the body).
 | `--stand-height MM` | 160 | body height; lower = more leg reach, less tipping |
 | `--stride-mm MM` | 45 | step length; speed = stride x freq |
 | `--freq HZ` | 1.0 (trot) | steps per second |
-| `--duty F` | 0.5 (trot) | time each foot is down; 0.55 = all four down briefly each step, steadier |
+| `--duty F` | 0.55 (trot) | time each foot is down; 0.55 = all four down briefly each step (steadier), 0.5 = never |
 | `--step-height-mm MM` | 15 | foot lift |
 | `--gait walk` | trot | slow 4-beat crawl, never tips |
 
