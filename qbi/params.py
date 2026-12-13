@@ -154,7 +154,7 @@ WALK_DUTY = 0.85
 WALK_FREQ = 0.35         # Hz; bounded by how fast the knee can accelerate
 
 # Body height, hip axis to ground.
-STAND_HEIGHT_MM = 170.0
+STAND_HEIGHT_MM = 160.0
 SIT_HEIGHT_MM = 70.0
 
 # Foot placement relative to each hip_aa axis. Outboard by the hip link (hip_aa
@@ -172,7 +172,7 @@ BODY_SHIFT_MAX_ACC_MM_S2 = 8000.0
 BODY_SHIFT_PROFILE = "smootherstep"   # or "smoothstep" (jerkier start/stop)
 
 # Full-command step sizes. Strafe is smaller: it is paid for by hip_aa.
-MAX_STRIDE_MM = 35.0
+MAX_STRIDE_MM = 45.0
 MAX_STEP_HEIGHT_MM = 15.0
 MAX_STRAFE_MM = 30.0
 # Turning is a real rotation: degrees of body yaw per step cycle.
