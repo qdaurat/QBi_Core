@@ -10,6 +10,7 @@ The pipeline needs Raspberry Pi's libcamera, installed in ~/.local/libcamera:
 libcamera 0.2 loads, which has no Pi 5 (PiSP) support and finds no camera.
 """
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -35,6 +36,15 @@ DIAGONAL_FOV_DEG = 102.0
 
 class CameraError(RuntimeError):
     """Raised when the camera cannot be opened."""
+
+
+def use_tuning(name=None, env=os.environ):
+    """Point libcamera at params.CAMERA_TUNING, unless the environment
+    already names a tuning file. libcamera reads it when the camera opens."""
+    name = params.CAMERA_TUNING if name is None else name
+    path = paths.LIBCAMERA_TUNING_DIR / f"{name}.json"
+    if name and path.exists() and "LIBCAMERA_RPI_TUNING_FILE" not in env:
+        env["LIBCAMERA_RPI_TUNING_FILE"] = str(path)
 
 
 def load_intrinsics(path=None):
@@ -85,6 +95,7 @@ class Camera:
 
     def open(self):
         """Open the camera and start the capture thread. Raises CameraError."""
+        use_tuning()
         cap = cv2.VideoCapture(self.pipeline(), cv2.CAP_GSTREAMER)
         if not cap.isOpened():
             cap.release()

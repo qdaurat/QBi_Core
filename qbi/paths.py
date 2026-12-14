@@ -13,3 +13,5 @@ SOUNDS = REPO / "sounds"
 YOLO_MODEL = REPO / "models" / "yolov8n.pt"
 # Raspberry Pi's libcamera, built by setup.sh; the camera needs it loaded.
 LIBCAMERA_ENV = Path.home() / ".local" / "libcamera" / "env.sh"
+LIBCAMERA_TUNING_DIR = (Path.home() / ".local" / "libcamera" / "share" / "libcamera"
+                        / "ipa" / "rpi" / "pisp")

@@ -116,8 +116,11 @@ dtoverlay=
 # main I2C (INA226 battery monitor, IMU) at 400 kHz
 dtparam=i2c_arm=on
 dtparam=i2c_arm_baudrate=400000
-# camera: the firmware finds it on CAM0 or CAM1 and loads its overlay
+# camera on either connector: an overlay per port; the empty one finds no
+# sensor and stays unused (camera_auto_detect alone does not load it here)
 camera_auto_detect=1
+dtoverlay=imx708,cam0
+dtoverlay=imx708,cam1
 # servo bus: UART0 on GPIO14/15 -> /dev/ttyAMA0. No ,ctsrts: GPIO17 is BUS_DIR.
 dtoverlay=uart0-pi5
 # lidar header J9: UART4 on GPIO12/13 -> /dev/ttyAMA4
@@ -149,10 +152,8 @@ step_boot() {
   printf '\n%s\n' "$BOOT_BLOCK" >> "$tmp"
   # SPI0 CE1 is GPIO7, the right eye's SCL: SPI must be off
   sed -i 's/^dtparam=spi=on/#dtparam=spi=on  # off for QBi: GPIO7 is the right eye/' "$tmp"
-  # a camera pinned to one connector would stop auto-detection finding it
-  # on the other: leave the choice to camera_auto_detect
-  sed -i -e 's/^camera_auto_detect=0/#&  # QBi: auto-detected/' \
-         -e 's/^dtoverlay=imx708\(.*\)/#&  # QBi: auto-detected/' "$tmp"
+  # camera_auto_detect=0 elsewhere would override ours
+  sed -i -e 's/^camera_auto_detect=0/#&  # QBi: set below/' "$tmp"
   if ! sudo cmp -s "$tmp" "$CONFIG"; then sudo cp "$tmp" "$CONFIG"; todo "config.txt updated (reboot)"
   else ok "config.txt has the QBi block"; fi
   rm -f "$tmp"
@@ -199,22 +200,23 @@ EOF
   ok "built and installed"
 }
 
-# Which connector the camera sensor bound on (camera_auto_detect picks it).
-# On the Pi 5, CAM1 is RP1's I2C controller at ...80000, CAM0 at ...88000.
+# Which connector the camera's driver started on. On the Pi 5, CAM1 is
+# RP1's I2C controller at ...80000, CAM0 at ...88000. A sensor address on
+# the bus is not enough: only a bound driver gives the camera to libcamera.
 check_camera_port() {
-  local dev name path port
-  for dev in /sys/bus/i2c/devices/*-001a /sys/bus/i2c/devices/*-0010 /sys/bus/i2c/devices/*-0036; do
-    [ -e "$dev/name" ] || continue
-    name=$(cat "$dev/name"); path=$(readlink -f "$dev")
+  local dev path port found=0
+  for dev in /sys/bus/i2c/drivers/imx*/[0-9]*-*; do
+    [ -e "$dev" ] || continue
+    path=$(readlink -f "$dev")
     case "$path" in
       *80000.i2c*) port=CAM1 ;;
       *88000.i2c*) port=CAM0 ;;
       *) port="unknown connector" ;;
     esac
-    ok "camera $name on $port"
-    return
+    ok "camera $(basename "$(dirname "$dev")") on $port"
+    found=1
   done
-  todo "no camera sensor found (check the ribbon cable, then reboot)"
+  ((found)) || todo "no camera driver started (ribbon cable? boot config + reboot)"
 }
 
 check_libcamera() {

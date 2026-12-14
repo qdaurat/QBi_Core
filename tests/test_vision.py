@@ -171,3 +171,18 @@ def test_vision_process_hands_over_the_newest_sighting_without_blocking():
     assert (bearing, count) == ("new", 2)
     assert 0.2 <= age < 1.0
     assert vp.latest()[0] == "new"                      # kept between polls
+
+
+def test_the_camera_uses_the_noir_tuning(tmp_path, monkeypatch):
+    from qbi import paths
+    from qbi.vision import camera
+    monkeypatch.setattr(paths, "LIBCAMERA_TUNING_DIR", tmp_path)
+    env = {}
+    camera.use_tuning(env=env)
+    assert env == {}, "no file installed: leave libcamera's own choice"
+    (tmp_path / "imx708_wide_noir.json").write_text("{}")
+    camera.use_tuning(env=env)
+    assert env["LIBCAMERA_RPI_TUNING_FILE"] == str(tmp_path / "imx708_wide_noir.json")
+    env = {"LIBCAMERA_RPI_TUNING_FILE": "/mine.json"}
+    camera.use_tuning(env=env)
+    assert env["LIBCAMERA_RPI_TUNING_FILE"] == "/mine.json", "the user's choice wins"
