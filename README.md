@@ -11,9 +11,10 @@ Quadruped on a Pi 5. Finds a person, eyes look at them, walks up, barks.
 
 `./setup.sh` does: apt packages, torch + YOLO, the `qbi_` commands, PHAT
 boot config, builds the camera library (~10 min), speaker volume, and the
-two services:
+three services:
 - `qbi-runstop` — the PHAT button. Servos won't move without it.
 - `qbi-eyes` — runs both OLED eyes.
+- `qbi-app-server` — the phone / Mac app's end (see below).
 
 ## The qbi_ commands (pip install)
 
@@ -55,7 +56,6 @@ Walk with the keyboard:
     qbi_walk --hardware --stand
 
 w/s forward/back, a/d sideways, z/c turn, b bark, t stand/sit, SPACE stop, q quit.
-
 Pose a leg in the browser:
 
     qbi_poser --hardware
@@ -66,6 +66,28 @@ Eyes:
 
     qbi_eyes --angry      # change mood (the qbi-eyes service runs the eyes)
     qbi_eyes_gui          # buttons in the browser, :8084
+
+## Phone / Mac app
+
+`qbi_app` is the robot's end of the iPhone/Mac app: drive with thumbsticks
+and watch the camera (teleop), start the find-follow-bark hunt, bark, talk
+through the speaker, runstop, battery %. The `qbi-app-server` service runs
+it at boot with `--hardware`:
+
+    systemctl status qbi-app-server
+    journalctl -u qbi-app-server -f
+
+The app finds the robot by Bonjour (`_qbi._tcp`, via avahi) or its address.
+Ports: WebSocket 8765, camera 8080 (teleop only; the hunt does not stream).
+No password: home Wi-Fi only. Messages: `qbi/app/PROTOCOL.md`.
+
+Try it with no robot (laptop, fake camera and hunt):
+
+    qbi_app --sim
+
+While a mode is running its program owns the servos and the camera: put the
+app in idle (or `sudo systemctl stop qbi-app-server`) before `qbi_bark` or
+`qbi_walk`.
 
 ## Tuning the gait
 

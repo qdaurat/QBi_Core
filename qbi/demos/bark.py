@@ -22,18 +22,15 @@ libcamera, which this script loads itself from ~/.local/libcamera (no
 """
 
 import argparse
-import os
 import sys
 import time
-from pathlib import Path
 
 from qbi.behavior.controller import RobotController
 from qbi.behavior.follow import FollowingPerson, MAX_BEARING_AGE_S
 from qbi.behavior.gait_options import add_gait_options, tune_gait
 from qbi.hardware.gait import GaitEngine
 from qbi import params
-
-LIBCAMERA_ENV = Path.home() / ".local" / "libcamera" / "env.sh"
+from qbi.vision.libcamera_env import with_libcamera
 
 # Eye moods per state. A missing entry leaves the mood as it is.
 STATE_MOODS = {
@@ -144,24 +141,6 @@ class FindFollowBark(FollowingPerson):
 
 # -- setup -------------------------------------------------------------------
 
-def with_libcamera(argv):
-    """Re-run this process with Raspberry Pi's libcamera loaded, if it is
-    installed and not loaded yet. LD_LIBRARY_PATH is only read at process
-    start, so setting it from inside Python is too late -- hence the exec."""
-    if not LIBCAMERA_ENV.exists() or os.environ.get("QBI_LIBCAMERA_LOADED"):
-        return
-    env = dict(os.environ, QBI_LIBCAMERA_LOADED="1")
-    for line in LIBCAMERA_ENV.read_text().splitlines():
-        line = line.strip()
-        if not line.startswith("export ") or "=" not in line:
-            continue
-        name, value = line[len("export "):].split("=", 1)
-        path = value.split("$", 1)[0].rstrip(":")
-        old = env.get(name, "")
-        env[name] = path + (":" + old if old else "")
-    os.execve(sys.executable, [sys.executable, "-m", __spec__.name, *argv], env)
-
-
 def build_parser():
     p = argparse.ArgumentParser(
         description="Find a person, look at them, walk up, bark.",
@@ -197,7 +176,11 @@ def build_parser():
     return p
 
 
-def main(argv=None):
+def main(argv=None, voice=None, stop=None, on_behavior=None):
+    """Run the demo. The hooks are for qbi.app.hunt and default to the
+    terminal's behaviour: `voice` replaces the speaker with anything shaped
+    like Voice, setting the `stop` event ends the run with a sit-down, and
+    `on_behavior(behavior)` is called once before the robot moves."""
     args = build_parser().parse_args(argv)
     try:                                       # refuse bad gait settings up front
         tune_gait(GaitEngine(), args, check=False)
@@ -233,7 +216,8 @@ def main(argv=None):
     if args.stream:
         print(f"watch at http://<robot>:{args.port}/")
 
-    voice = Voice(verbose=verbose)
+    if voice is None:
+        voice = Voice(verbose=verbose)
     driver = monitor = controller = None
     try:
         if args.hardware:
@@ -264,7 +248,9 @@ def main(argv=None):
                                   max_stride=args.max_stride,
                                   lost_grace_s=args.lost_grace,
                                   bark=not args.no_bark, voice=voice,
-                                  verbose=verbose)
+                                  stop=stop, verbose=verbose)
+        if on_behavior is not None:
+            on_behavior(behavior)
         try:
             behavior.run(duration=args.duration)
         finally:
@@ -280,5 +266,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    with_libcamera(sys.argv[1:])          # before anything opens the camera
+    with_libcamera(__spec__.name, sys.argv[1:])   # before anything opens the camera
     sys.exit(main())

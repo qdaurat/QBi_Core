@@ -70,6 +70,12 @@ matters more than polish elsewhere. README.md has the commands.
   both 0x3C. One process (`qbi.eyes.run`, the `qbi-eyes` service) owns
   them; everything else sends it commands over an abstract socket
   (`eyes/command_link.py`).
+- **App server** (`qbi.app.server`, the `qbi-app-server` service) plays
+  every sound for the programs it starts (the speaker is exclusive: app
+  talk and a child's bark would lock each other out), and those programs
+  own the servo bus and camera: one owner at a time, so put the app in idle
+  before running another demo. `qbi/app/PROTOCOL.md` is the contract with
+  an already-built app: keep it unchanged.
 - **Never plug the Pi's USB-C supply in with the PHAT fitted.**
 - No obstacle avoidance and no fall detection (deliberate): the demo walks
   into furniture, and a robot on its side keeps trying to walk.

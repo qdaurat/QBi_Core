@@ -236,6 +236,8 @@ BARK_MIN_GAP_S = 1.1
 # already applies (the device tree gives the IMX708 rotation = 180). Raw
 # sensor frames would need 90. The rotated frame is portrait.
 CAMERA_ROTATE_DEG = 270
+# Port of the plain camera stream (qbi.vision.view): MJPEG at /stream.mjpg.
+CAMERA_STREAM_PORT = 8080
 
 
 # ==== eyes (two SSD1306 128x64 OLEDs, portrait) ===========================
@@ -253,3 +255,69 @@ EYES_CONTRAST = 0x7F
 EYES_FPS = 30.0
 # Abstract UNIX socket the eyes listen on (leading NUL: no file).
 EYES_SOCKET = "\0qbi_eyes"
+
+
+# ==== battery sense (QBi_PHAT INA226) =====================================
+
+# U3, an INA226 across the battery path. Only its voltage is trusted: the
+# current reads ~56% high on board #1.
+PACK_MONITOR_I2C_BUS = 1
+PACK_MONITOR_I2C_ADDRESS = 0x40
+
+
+# ==== app server (iPhone/Mac app, qbi.app) ================================
+
+# Anything the app must agree with is also in qbi/app/PROTOCOL.md: change both.
+APP_PROTOCOL_VERSION = 1
+APP_WS_PORT = 8765
+APP_CAMERA_PORT = CAMERA_STREAM_PORT
+# The path the status tells the app; the MJPEG server answers it.
+APP_CAMERA_PATH = "/view/stream.mjpg"
+# Bonjour service the app looks for, advertised through avahi.
+APP_BONJOUR_TYPE = "_qbi._tcp"
+# WebSocket pings find a phone that vanished without saying goodbye.
+APP_PING_INTERVAL_S = 2.0
+APP_PING_TIMEOUT_S = 4.0
+# Largest message the app may send (an audio frame is 64 KB at most).
+APP_MAX_MESSAGE_BYTES = 1 << 16
+
+# Status goes out on every change, and at least every APP_STATUS_PERIOD_S.
+APP_STATUS_PERIOD_S = 1.0
+# How often a child reports its state, and the server looks for changes.
+APP_POLL_S = 0.2
+APP_BATTERY_PERIOD_S = 2.0
+# Median over this many readings, so one footfall's sag does not move the %.
+APP_BATTERY_WINDOW = 9
+
+# Sticks older than this read as centred: a dropped link stops the walk.
+# The app sends 20 a second, so this is six missed in a row.
+APP_DRIVE_STALE_S = 0.3
+# One device drives at a time; another takes over after this much silence.
+APP_DRIVER_HOLD_S = 1.0
+# Teleop with nobody connected sits down after this long.
+APP_TELEOP_ORPHAN_S = 30.0
+
+# Teleop's camera, sensor-side size (the rotated picture is 360x640). Plain
+# pictures, no YOLO.
+APP_CAMERA_WIDTH = 640
+APP_CAMERA_HEIGHT = 360
+APP_CAMERA_FPS = 30
+# Hunt: search again once the person has been gone this long.
+APP_HUNT_LOST_GRACE_S = 8.0
+
+# Asked to quit, a script sits the robot down (~1.5 s), and loading YOLO
+# cannot be interrupted (~10 s). Past these it gets SIGTERM, then SIGKILL.
+APP_QUIT_TIMEOUT_S = 20.0
+APP_TERM_TIMEOUT_S = 5.0
+
+# The app's microphone: raw signed 16-bit little-endian, mono, at this rate.
+APP_PCM_RATE = 16000
+# ALSA buffer: rides out Wi-Fi jitter, short enough to talk over.
+APP_ALSA_BUFFER_US = 200_000
+# Audio queued beyond this is dropped, so one Wi-Fi stall is not lasting delay.
+APP_MAX_QUEUED_AUDIO_S = 0.6
+# A talk with no audio for this long is over.
+APP_TALK_STALE_S = 2.0
+
+# The pack voltage `qbi_app --sim` shows.
+APP_SIM_PACK_V = 7.9

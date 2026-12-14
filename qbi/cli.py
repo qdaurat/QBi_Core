@@ -18,6 +18,8 @@ COMMANDS = [
     ("qbi_poser", "qbi.demos.leg_poser", "pose a leg in the browser (:8083)"),
     ("qbi_eyes", "qbi.eyes.run", "the eyes; with --angry etc. tells the running eyes"),
     ("qbi_eyes_gui", "qbi.demos.eyes_gui", "eye buttons in the browser (:8084)"),
+    ("App", None, None),
+    ("qbi_app", "qbi.app.server", "serve the iPhone/Mac app (ws :8765); --sim = no robot"),
     ("Calibration", None, None),
     ("qbi_calibrate_leg", "qbi.calibration.leg_calibration", "calibrate one leg's joints"),
     ("qbi_zero", "qbi.calibration.zero_from_pose", "set the zeros from a known pose"),

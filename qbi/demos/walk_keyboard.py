@@ -306,22 +306,29 @@ def build_parser():
     return p
 
 
-def main(argv=None):
+def main(argv=None, pad=None, voice=None, on_controller=None):
+    """Walk the robot. With no hooks this is the keyboard program.
+
+    For qbi.app.teleop: `pad` replaces the keyboard with anything shaped like
+    KeyboardHandler, `voice` the speaker with anything shaped like Voice, and
+    `on_controller(controller)` is called once before the loop starts.
+    """
     args = build_parser().parse_args(argv)
     try:                                       # refuse bad gait settings up front
         tune_gait(GaitEngine(gait=args.gait), args, check=False)
     except ValueError as exc:
         print(f"Bad gait setting: {exc}")
         return 2
-    pad = KeyboardHandler(verbose=not args.quiet, tap_grace=args.tap_grace,
-                          key_timeout=args.key_timeout)
+    if pad is None:
+        pad = KeyboardHandler(verbose=not args.quiet, tap_grace=args.tap_grace,
+                              key_timeout=args.key_timeout)
     try:
-        return _run(args, pad)
+        return _run(args, pad, voice, on_controller)
     finally:
         pad.stop()                 # never leave the terminal in cbreak
 
 
-def _run(args, pad):
+def _run(args, pad, voice=None, on_controller=None):
     pad.start()
 
     driver = None
@@ -342,8 +349,7 @@ def _run(args, pad):
     # One Voice for the process, shared by the safety monitor and the
     # controller, so they do not race for the ALSA device. Built in a dry
     # run too: it only reads /proc/asound/cards.
-    voice = None
-    if not args.no_voice:
+    if voice is None and not args.no_voice:
         from qbi.monitor.voice import Voice
         voice = Voice(verbose=not args.quiet)
 
@@ -389,6 +395,8 @@ def _run(args, pad):
     controller.manual_strafe = args.strafe
     if args.stand or args.stride or args.turn or args.strafe:
         controller.gait.set_stand(True)
+    if on_controller is not None:
+        on_controller(controller)
 
     # SIGTERM lands the robot the same way Ctrl+C does.
     signal.signal(signal.SIGTERM, lambda *_: setattr(controller, "running", False))

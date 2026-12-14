@@ -20,6 +20,7 @@ qbi_walk = "qbi.cli:run"
 qbi_poser = "qbi.cli:run"
 qbi_eyes = "qbi.cli:run"
 qbi_eyes_gui = "qbi.cli:run"
+qbi_app = "qbi.cli:run"
 qbi_calibrate_leg = "qbi.cli:run"
 qbi_zero = "qbi.cli:run"
 qbi_jog = "qbi.cli:run"
@@ -36,7 +37,8 @@ include = ["qbi*"]
 
 [tool.setuptools.package-data]
 "qbi" = ["demos/*.html", "calibration/records/*.json", "calibration/poses.json",
-         "vision/*.yaml", "runstop/systemd/*.service"]
+         "vision/*.yaml", "runstop/systemd/*.service", "app/*.md",
+         "app/systemd/*.service"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

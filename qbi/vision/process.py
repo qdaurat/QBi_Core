@@ -23,13 +23,19 @@ VISION_NICE = 10
 START_TIMEOUT_S = 90.0        # camera open + detector warm-up
 
 
-def _child(conn, rate_hz, stream_port, title, verbose):
-    os.environ.setdefault("OMP_NUM_THREADS", "2")      # before torch loads
+def keep_off_the_control_core():
+    """Move this process to cores 1-3 at lower priority, so camera work
+    never competes with the control loop."""
     try:
         os.sched_setaffinity(0, VISION_CORES & set(range(os.cpu_count() or 1)) or {0})
     except OSError:
         pass
     os.nice(VISION_NICE)
+
+
+def _child(conn, rate_hz, stream_port, title, verbose):
+    os.environ.setdefault("OMP_NUM_THREADS", "2")      # before torch loads
+    keep_off_the_control_core()
 
     from qbi.vision.source import VisionSource
     from qbi.vision.camera import CameraError

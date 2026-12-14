@@ -66,7 +66,7 @@ class MJPEGServer:
                 path = self.path.split("?")[0]
                 if path in ("/", "/index.html"):
                     self._serve_page()
-                elif path == "/stream.mjpg":
+                elif path.endswith("/stream.mjpg"):    # also /view/stream.mjpg
                     self._serve_stream()
                 else:
                     self.send_error(404)

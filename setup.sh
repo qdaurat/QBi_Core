@@ -31,6 +31,8 @@ APT_PACKAGES=(
   # robot runtime
   python3-numpy python3-opencv python3-yaml python3-serial python3-lgpio
   python3-pytest mpg123 alsa-utils i2c-tools gpiod
+  # phone / Mac app: its WebSocket, and Bonjour so the app finds the robot
+  python3-websockets avahi-daemon
   # camera: GStreamer, used by OpenCV to read libcamerasrc
   gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
   # libcamera build
@@ -266,6 +268,10 @@ EOF
   sudo systemctl daemon-reload
   sudo systemctl enable --now qbi-eyes.service
   ok "qbi-eyes installed and started"
+  # app server: the phone / Mac app's end, as the normal user; it starts the
+  # walking and hunt programs itself. Also writes the avahi (Bonjour) file.
+  (cd "$REPO" && sudo python3 -m qbi.app.server --install --hardware)
+  ok "qbi-app-server installed and started"
 }
 
 # -- check ---------------------------------------------------------------------
@@ -298,11 +304,14 @@ check() {
   say "audio"
   grep -qE "USB-Audio|USB Audio|UACDemo" /proc/asound/cards && ok "USB speaker present" || todo "no USB speaker"
   say "services"
-  for s in qbi-runstop qbi-eyes; do
+  for s in qbi-runstop qbi-eyes qbi-app-server; do
     if systemctl is-active --quiet "$s"; then ok "$s running"
     elif systemctl is-enabled --quiet "$s" 2>/dev/null; then todo "$s enabled but not running"
     else todo "$s not installed (./setup.sh services)"; fi
   done
+  [ -f /etc/avahi/services/qbi.service ] && ok "app advertised over Bonjour (avahi)" \
+    || todo "no /etc/avahi/services/qbi.service (./setup.sh services)"
+  systemctl is-active --quiet avahi-daemon && ok "avahi-daemon running" || todo "avahi-daemon not running"
   local unit; unit=$(systemctl cat qbi-runstop 2>/dev/null || true)
   if grep -qE '^(After|Wants)=.*dev-gpiochip4\.device' <<<"$unit"; then
     todo "qbi-runstop waits 90 s at boot on dev-gpiochip4.device: re-run ./setup.sh services"; fi

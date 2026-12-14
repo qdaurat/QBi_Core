@@ -93,6 +93,7 @@ class Voice:
         self.device = f"plughw:{self.card},0" if self.card is not None else None
         self._last_played = {}
         self._lock = threading.Lock()
+        self._playing = None          # the last play_file() process
 
         self._mpg123 = shutil.which("mpg123")
         self._aplay = shutil.which("aplay")
@@ -157,14 +158,26 @@ class Voice:
         if command is None:
             return False
         try:
-            subprocess.Popen(command,
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL,
-                             start_new_session=True)
+            self._playing = subprocess.Popen(command,
+                                             stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL,
+                                             start_new_session=True)
             return True
         except Exception as exc:
             print(f"  [voice] playback failed: {exc}")
             return False
+
+    def silence(self, timeout=0.2):
+        """Cut off whatever play_file() last started and wait for the device
+        to be free: it is exclusive, so the next sound needs it closed."""
+        playing, self._playing = self._playing, None
+        if playing is None or playing.poll() is not None:
+            return
+        playing.terminate()
+        try:
+            playing.wait(timeout)
+        except subprocess.TimeoutExpired:
+            playing.kill()
 
     def say_and_wait(self, name, timeout=10.0):
         """Play an alert and block until it finishes.

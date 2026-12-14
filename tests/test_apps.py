@@ -27,6 +27,11 @@ MODULES = [
     "qbi.factory.calibrate_camera",
     "qbi.monitor.servo_status",
     "qbi.monitor.check_battery",
+    "qbi.vision.view",
+    "qbi.app.server",
+    "qbi.app.teleop",
+    "qbi.app.hunt",
+    "qbi.app.sim",
 ]
 
 

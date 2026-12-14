@@ -20,10 +20,14 @@ class FollowingPerson:
 
     def __init__(self, controller, vision, target_closeness=0.55,
                  turn_gain=1.6, stride_gain=5.0, max_stride=1.0,
-                 lost_grace_s=2.0, bark=False, voice=None, verbose=True):
+                 lost_grace_s=2.0, bark=False, voice=None, stop=None,
+                 verbose=True):
         self.controller = controller
         self.vision = vision
         self.voice = voice            # qbi.monitor.voice.Voice, or None
+        # A threading.Event, or None: setting it (from any thread) ends run()
+        # after the current tick.
+        self.stop = stop
 
         # Stop when the person's bbox height reaches this fraction of the
         # frame. Higher = the robot comes closer before stopping.
@@ -47,7 +51,10 @@ class FollowingPerson:
         self._had_target = False
 
     def run(self, duration=None):
-        """Stand and run step() at 50 Hz until Ctrl+C or `duration` seconds."""
+        """Stand and run step() at 50 Hz until Ctrl+C, `stop`, a halting
+        fault or `duration` seconds."""
+        if self._stopped():
+            return
         gait = self.controller.gait
         gait.set_stand(True)
 
@@ -62,7 +69,7 @@ class FollowingPerson:
         next_tick = started
 
         try:
-            while not self.controller.halted:
+            while not (self.controller.halted or self._stopped()):
                 now = time.monotonic()
                 if duration is not None and now - started >= duration:
                     break
@@ -77,6 +84,9 @@ class FollowingPerson:
                     next_tick = time.monotonic()
         except KeyboardInterrupt:
             print("\ninterrupted")
+
+    def _stopped(self):
+        return self.stop is not None and self.stop.is_set()
 
     def step(self, now=None):
         """One 50Hz control tick."""

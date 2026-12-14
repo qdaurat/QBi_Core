@@ -11,3 +11,5 @@ POSES_FILE = PACKAGE / "calibration" / "poses.json"         # leg poser's saved 
 CAMERA_INTRINSICS = PACKAGE / "vision" / "camera_intrinsics.yaml"
 SOUNDS = REPO / "sounds"
 YOLO_MODEL = REPO / "models" / "yolov8n.pt"
+# Raspberry Pi's libcamera, built by setup.sh; the camera needs it loaded.
+LIBCAMERA_ENV = Path.home() / ".local" / "libcamera" / "env.sh"
