@@ -3,6 +3,7 @@
 import math
 import time
 from qbi_robot_parameters import BODY_LENGTH_MM, BODY_WIDTH_MM, HIP_LINK_MM, THIGH_MM, SHIN_MM
+from qbi_robot_parameters import HIP_FE_X_OFFSET_MM
 
 # --- ROBOT DIMENSIONS (mm) -- see qbi_robot_parameters.py, the source of truth ---
 L = BODY_LENGTH_MM   # Body Length -- not currently used below, kept for future whole-body work
@@ -55,8 +56,9 @@ class QBiKinematics:
         """
         Calculates joint angles for a single leg.
         Inputs:
-            x, y, z: Desired foot position relative to the HIP JOINT (not body
-                     center).
+            x, y, z: Desired foot position relative to the HIP_AA AXIS (not
+                     body center). The hip_fe pivot sits HIP_FE_X_OFFSET_MM
+                     from it fore/aft; that offset is taken off x here.
             leg_index: 0=FL, 1=FR, 2=RL, 3=RR (picks which way the L1 hip link
                        points: +y on the left legs, -y on the right ones)
         Returns:
@@ -67,6 +69,7 @@ class QBiKinematics:
         # ONLY place leg_index enters the math -- the angle conventions
         # themselves are identical on both sides.
         outboard = -1.0 if leg_index in (1, 3) else 1.0
+        x = x - HIP_FE_X_OFFSET_MM[leg_index]     # the leg triangle starts at hip_fe
 
         # 1. SIDEWAYS (Hip AA), a rotation about the +x axis.
         #

@@ -58,14 +58,25 @@ OFF_WARN_DEG = 3.0    # read vs target beyond this: flagged
 STEP_KEYS = {"1": 1.0, "2": 2.0, "5": 5.0, "0": 10.0}
 
 
+def zero_shift(index):
+    """params.KNEE_STRAIGHT_DEG for a knee, 0 otherwise (see the param)."""
+    if params.JOINT_TYPES[index % 3] == "knee":
+        return float(getattr(params, "KNEE_STRAIGHT_DEG", 0.0))
+    return 0.0
+
+
+def to_raw(index, logical):
+    return (logical - zero_shift(index)) * params.MOTOR_DIRS[index] + params.CALIB_OFFSETS[index]
+
+
 def to_steps(index, logical):
-    raw = logical * params.MOTOR_DIRS[index] + params.CALIB_OFFSETS[index]
+    raw = to_raw(index, logical)
     return CENTER + int(round(raw * STEPS_PER_DEG))
 
 
 def to_logical(index, steps):
     raw = (steps - CENTER) / STEPS_PER_DEG
-    return (raw - params.CALIB_OFFSETS[index]) * params.MOTOR_DIRS[index]
+    return (raw - params.CALIB_OFFSETS[index]) * params.MOTOR_DIRS[index] + zero_shift(index)
 
 
 def load_limits(margin, records_dir=RECORDS):
@@ -87,14 +98,17 @@ def load_limits(margin, records_dir=RECORDS):
             source = "safe range (record is stale)" if stale else "safe range"
             stops = None
         else:
-            stops = (min(r["end_1_deg"], r["end_2_deg"]),
-                     max(r["end_1_deg"], r["end_2_deg"]))
+            # stops were recorded with the knee correction of that day;
+            # follow any change to it since
+            moved = zero_shift(i) - float(r.get("knee_straight_deg", 0.0))
+            stops = (min(r["end_1_deg"], r["end_2_deg"]) + moved,
+                     max(r["end_1_deg"], r["end_2_deg"]) + moved)
             lo, hi = stops[0] + margin, stops[1] - margin
             source = "measured"
         # Seam: raw = L*dir + offset must stay inside (-180, 180).
         d, off = params.MOTOR_DIRS[i], params.CALIB_OFFSETS[i]
-        a = (-180.0 + SEAM_MARGIN_DEG - off) * d
-        b = (180.0 - SEAM_MARGIN_DEG - off) * d
+        a = (-180.0 + SEAM_MARGIN_DEG - off) * d + zero_shift(i)
+        b = (180.0 - SEAM_MARGIN_DEG - off) * d + zero_shift(i)
         seam_lo, seam_hi = min(a, b), max(a, b)
         if lo < seam_lo or hi > seam_hi:
             source += ", cut at seam"
@@ -159,7 +173,7 @@ class JogSession:
         if i not in self.active:
             return False, self.status(i)
         here, lim = self.target(i), self.limits[i]
-        raw = here * params.MOTOR_DIRS[i] + params.CALIB_OFFSETS[i]
+        raw = to_raw(i, here)
         edge = 180.0 - SEAM_MARGIN_DEG
         if abs(raw) > edge:
             up = lim["hi"] > here

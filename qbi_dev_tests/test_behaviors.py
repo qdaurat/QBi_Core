@@ -299,6 +299,140 @@ def test_bark_survives_a_missing_voice():
     settle(behavior, ticks=10)
 
 
+# -- the portrait camera and the demo --------------------------------------
+
+class _Box:
+    """A Detection's shape: x1..y2 plus center/height."""
+    def __init__(self, x1, y1, x2, y2, confidence=0.9):
+        self.x1, self.y1, self.x2, self.y2, self.confidence = x1, y1, x2, y2, confidence
+    @property
+    def center(self):
+        return ((self.x1 + self.x2) / 2.0, (self.y1 + self.y2) / 2.0)
+    @property
+    def height(self):
+        return self.y2 - self.y1
+
+
+def test_rotated_frame_puts_a_centred_person_dead_ahead():
+    """The camera hands out 720x1280 portrait frames (rotated 90/270) while
+    its intrinsics describe the 1280x720 sensor. A person in the middle of
+    the PORTRAIT frame must read 0 deg -- it read -25 when K was left
+    unrotated."""
+    from qbi_vision.geometry import CameraGeometry
+    K = [[600.0, 0, 640.0], [0, 600.0, 360.0], [0, 0, 1]]
+    for rotate in (90, 270):
+        g = CameraGeometry.rotated(K, None, 1280, 720, rotate)
+        assert (g.width, g.height) == (720, 1280), (rotate, g.width, g.height)
+        mid = g.bearing(_Box(310, 400, 410, 900))
+        assert abs(mid.bearing_deg) < 0.2, (rotate, mid.bearing_deg)
+        right = g.bearing(_Box(560, 400, 660, 900))
+        assert right.bearing_deg > 10 and right.offset_frac > 0, "right of frame reads +"
+        assert abs(right.closeness - 500 / 1280) < 1e-9
+    g0 = CameraGeometry.rotated(K, None, 1280, 720, 0)
+    assert abs(g0.bearing(_Box(590, 100, 690, 600)).bearing_deg) < 0.2
+
+
+def test_head_frac_runs_top_to_bottom():
+    from qbi_vision.geometry import CameraGeometry
+    g = CameraGeometry.rotated([[600.0, 0, 640.0], [0, 600.0, 360.0], [0, 0, 1]], None, 1280, 720, 270)
+    high = g.bearing(_Box(300, 0, 420, 400)).head_frac       # head near the top
+    low = g.bearing(_Box(300, 900, 420, 1280)).head_frac     # crouching low
+    assert high < -0.8 and low > 0.4, (high, low)
+
+
+def test_eyes_look_toward_the_person_in_the_eyes_own_frame():
+    """Bearing offset is + to the RIGHT of the image; the eyes' +x is the
+    ROBOT's left. A person on the robot's right must send the eyes to -x."""
+    from qbi_behavior.qbi_find_follow_bark import eye_aim
+    right = TargetBearing(0.3, 17.0, 0.6, 0.3, 0.9, head_frac=-0.5)
+    x, y = eye_aim(right)
+    assert x == -0.6 and y == 0.5, (x, y)
+    assert eye_aim(TargetBearing(0, 0, -2.0, 0.3, 0.9))[0] == 1.0, "clamped"
+
+
+class StubEyes:
+    def __init__(self):
+        self.sent = []
+    def send(self, line):
+        self.sent.append(line)
+        return True
+
+
+def demo_rig(**kwargs):
+    from qbi_behavior.qbi_find_follow_bark import FindFollowBark
+    vision, voice, eyes = StubVision(), StubVoice(), StubEyes()
+    controller = RobotController(verbose=False)
+    controller.gait.set_stand(True)
+    behavior = FindFollowBark(controller, vision, eyes=eyes, voice=voice,
+                              verbose=False, **kwargs)
+    return vision, controller, behavior, voice, eyes
+
+
+def test_demo_searches_in_bursts_when_nobody_is_there():
+    vision, controller, behavior, voice, eyes = demo_rig(lost_grace_s=0.0)
+    vision.see_nothing()
+    turns = []
+    t0 = 1000.0
+    for i in range(150):                       # 3 s at 50 Hz
+        behavior.step(t0 + i * 0.02)
+        turns.append(controller.manual_turn)
+    assert behavior.state == "searching"
+    assert max(turns) > 0.3, "turns while searching"
+    assert turns.count(0.0) > 20, "and pauses between bursts so YOLO gets sharp frames"
+    assert controller.manual_stride == 0.0
+    assert "look_around" in eyes.sent and voice.barks == 0
+
+
+def test_demo_finding_someone_barks_surprised_then_angry_and_eyes_follow():
+    vision, controller, behavior, voice, eyes = demo_rig()
+    vision.see_nothing()
+    behavior.step(1000.0)
+    vision.see(offset_frac=0.5, closeness=0.2)     # far, on the robot's right
+    behavior.step(1000.02)
+    assert voice.barks == 1, "barks on finding someone"
+    assert "surprised" in eyes.sent
+    looks = [s for s in eyes.sent if s.startswith("look ")]
+    assert looks and float(looks[-1].split()[1]) < 0, "eyes go to the robot's RIGHT (-x)"
+    for i in range(1, 80):
+        behavior.step(1000.02 + i * 0.02)
+    assert eyes.sent.count("angry") >= 1 and eyes.sent.index("angry") > eyes.sent.index("surprised")
+    assert controller.manual_turn > 0 and controller.manual_stride > 0, "turns right and walks up"
+    assert voice.barks == 1, "no bark every tick"
+
+
+def test_demo_lost_is_confused_then_searches_again():
+    vision, controller, behavior, voice, eyes = demo_rig(lost_grace_s=1.0)
+    vision.see(offset_frac=0.0, closeness=0.3)
+    behavior.step(1000.0)
+    vision.see_nothing()
+    behavior.step(1000.1)
+    assert behavior.state == "lost" and eyes.sent[-1] == "confused"
+    assert controller.manual_turn == 0.0
+    for i in range(80):
+        behavior.step(1000.2 + i * 0.02)
+    assert behavior.state == "searching" and "neutral" in eyes.sent[eyes.sent.index("confused"):]
+
+
+def test_demo_runs_without_eyes():
+    from qbi_behavior.qbi_find_follow_bark import FindFollowBark
+    vision = StubVision()
+    controller = RobotController(verbose=False)
+    behavior = FindFollowBark(controller, vision, eyes=None, voice=StubVoice(), verbose=False)
+    vision.see(0.2, 0.3)
+    for i in range(10):
+        behavior.step(1000.0 + i * 0.02)
+
+
+def test_bark_plays_through_alsa_not_jack():
+    """mpg123 with no -o tries JACK first and segfaults on this robot."""
+    from qbi_monitor.voice import Voice
+    v = Voice(card=0, verbose=False)
+    cmd = v._player_command(Path("bark.mp3"))
+    if "mpg123" in cmd[0]:
+        assert cmd[cmd.index("-o") + 1] == "alsa", cmd
+    assert v.device == "plughw:0,0"
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     passed = 0

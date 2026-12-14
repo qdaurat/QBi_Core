@@ -56,6 +56,11 @@ OVERHEAT_SUSTAIN_S = 120.0
 # way a sustained-overheat rule can be worse than an instant one.
 OVERHEAT_CLEAR_MARGIN_C = 2.0
 
+# The servos flag "overvoltage" above their own Max_Voltage_Limit (factory
+# 8.0 V), but a fully charged 2S LiPo is 8.4 V. Up to this pack voltage the
+# flag is a printed warning, not a fault; above it, a fault as before.
+OVERVOLTAGE_WARN_UP_TO_V = 8.6
+
 
 @dataclass
 class ServoHealthReport:
@@ -63,6 +68,8 @@ class ServoHealthReport:
     overheating: list = field(default_factory=list)
     hot: list = field(default_factory=list)
     faulted: list = field(default_factory=list)
+    # Servos flagging overvoltage at a voltage that is only a full pack.
+    high_voltage: list = field(default_factory=list)
     silent: list = field(default_factory=list)
     # Chains (params.SERVO_CHAINS names) whose servos are ALL silent: one
     # cable or header fault rather than several servo faults.
@@ -107,6 +114,7 @@ class ServoHealthMonitor:
         self.temperatures = {}
         self.loads = {}
         self.faults = {}
+        self.high_voltage = {}    # index -> volts, see OVERVOLTAGE_WARN_UP_TO_V
         self.attempts = {}
         self.successes = {}
         # index -> monotonic time of its last good reply, and how many
@@ -153,7 +161,16 @@ class ServoHealthMonitor:
         self.successes[index] = self.successes.get(index, 0) + 1
         self.temperatures[index] = state.temperature
         self.loads[index] = abs(state.load)
-        faults = state.faults
+        faults = list(state.faults)
+        if "overvoltage" in faults and state.voltage <= OVERVOLTAGE_WARN_UP_TO_V:
+            faults.remove("overvoltage")
+            if index not in self.high_voltage:
+                print(f"  [servo] warning: {self.label(index)} flags overvoltage "
+                      f"at {state.voltage:.1f} V (full battery; not stopping "
+                      f"below {OVERVOLTAGE_WARN_UP_TO_V} V)")
+            self.high_voltage[index] = state.voltage
+        else:
+            self.high_voltage.pop(index, None)
         if faults:
             self.faults[index] = faults
         else:
@@ -183,6 +200,7 @@ class ServoHealthMonitor:
                 # keep walking; this is the spike case the sustain exists for.
                 report.hot.append(self._name(index))
 
+        report.high_voltage = [self.label(i) for i in self.high_voltage]
         for index, faults in self.faults.items():
             report.faulted.append(f"{self.label(index)}: {', '.join(faults)}")
 

@@ -36,6 +36,14 @@ def joint_type(index):
     return params.JOINT_TYPES[index % 3]
 
 
+def zero_shift_deg(index):
+    """Added to a joint's calibrated angle: params.KNEE_STRAIGHT_DEG for a
+    knee (the IK's angle when the shin looks straight), 0 otherwise."""
+    if params.JOINT_TYPES[index % 3] == "knee":
+        return float(getattr(params, "KNEE_STRAIGHT_DEG", 0.0))
+    return 0.0
+
+
 def safe_range_deg(index):
     """Safe (lo, hi) in IK-logical degrees for one joint index.
 
@@ -212,13 +220,15 @@ class ServoDriver:
         clamped = max(lo, min(hi, degrees))
         if clamped != degrees:
             self._warn_clamp(index, degrees, clamped, lo, hi)
-        corrected = (clamped * self.motor_dirs[index]) + self.calib_offsets[index]
+        corrected = ((clamped - zero_shift_deg(index)) * self.motor_dirs[index]
+                     + self.calib_offsets[index])
         return CENTER_STEPS + int(corrected * STEPS_PER_DEG)
 
     def steps_to_degrees(self, index, steps):
         """Inverse of degrees_to_steps (no clamp -- this reports reality)."""
         raw_deg = (steps - CENTER_STEPS) / STEPS_PER_DEG
-        return (raw_deg - self.calib_offsets[index]) * self.motor_dirs[index]
+        return ((raw_deg - self.calib_offsets[index]) * self.motor_dirs[index]
+                + zero_shift_deg(index))
 
     def command(self, joint_degrees, speed=None, sync_time=None, accel=None):
         """Write all 12 joint angles (logical degrees) to the bus at once.

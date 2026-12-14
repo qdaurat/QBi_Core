@@ -91,7 +91,9 @@ class Voice:
         self.cooldown_s = cooldown_s
 
         self.card = card if card is not None else find_speaker_card()
-        self.device = f"hw:{self.card},0" if self.card is not None else None
+        # plughw, not hw: ALSA converts the rate / channels the file has to
+        # whatever the speaker takes, instead of refusing to open.
+        self.device = f"plughw:{self.card},0" if self.card is not None else None
         self._last_played = {}
         self._lock = threading.Lock()
 
@@ -208,7 +210,9 @@ class Voice:
         if suffix == ".wav" and self._aplay:
             return [self._aplay, "-q", "-D", self.device, str(path)]
         if self._mpg123:
-            return [self._mpg123, "-q", "-a", self.device, str(path)]
+            # -o alsa: without it mpg123 tries JACK first, which is not
+            # running here, and dies (segfault) without a sound.
+            return [self._mpg123, "-q", "-o", "alsa", "-a", self.device, str(path)]
         if self._aplay:
             return [self._aplay, "-q", "-D", self.device, str(path)]
         return None

@@ -299,21 +299,18 @@ def test_teleop_stands_still_when_nothing_is_commanded():
         f"{stepping:.3f} -- the legs are still cycling")
 
 
-def test_the_keyboard_tool_keeps_marching():
-    """qbi_keyboard_teleop is the bench tool the foot-lift tuning is done
-    from, so it opts back in. Checked through the same `defaults` hook the
-    script uses, so the two cannot drift apart silently."""
+def test_the_keyboard_tool_stands_still_by_default():
+    """Since 2026-12-11 qbi_keyboard_teleop no longer opts into marching in
+    place: with nothing pressed the robot stands still, as with the pad.
+    --march-in-place still turns it on for a run."""
     from qbi_behavior.qbi_keyboard_teleop import main as keyboard_main
     import inspect
     source = inspect.getsource(keyboard_main)
-    assert '"march_in_place": True' in source, (
-        "qbi_keyboard_teleop no longer turns marching on")
-
+    assert '"march_in_place": True' not in source, (
+        "qbi_keyboard_teleop turns marching on again")
     parser = build_parser()
-    parser.set_defaults(march_in_place=True)
-    assert parser.parse_args([]).march_in_place is True
-    assert parser.parse_args(["--no-march-in-place"]).march_in_place is False, (
-        "the wrapper's default cannot be overridden from the command line")
+    assert parser.parse_args([]).march_in_place is params.MARCH_IN_PLACE is False
+    assert parser.parse_args(["--march-in-place"]).march_in_place is True
 
 
 def test_march_default_comes_from_params():
@@ -394,7 +391,12 @@ def test_pose_never_reaches_the_bus_as_a_step():
     for _ in range(100):
         controller.step(dt=CONTROL_DT)
     step = biggest_step(controller.driver.commands)
-    assert step < 5.0, (
+    # The left stick stays in the corner, so after the release the robot
+    # WALKS at full stride+turn+strafe, and the biggest tick in this window
+    # is that walk's own swing, not the release: 5.13deg on the crawl at
+    # STAND_HEIGHT 140 and 5.35 at 170 (2026-12-11, legs straighter). A step
+    # from the pose itself would be ~the whole tilt at once, far above this.
+    assert step < 6.0, (
         f"releasing the pose jumped a joint {step:.1f}deg in one tick")
 
 

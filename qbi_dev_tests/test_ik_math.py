@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import qbi_robot_parameters as params  # noqa: E402
 from qbi_hardware.ik_solver import QBiKinematics, L1, L2, L3  # noqa: E402
 
 ik = QBiKinematics()
@@ -59,7 +60,9 @@ def forward_kinematics(t1_deg, t2_deg, t3_deg, leg_index):
     t1, t2, t3 = map(math.radians, (t1_deg, t2_deg, t3_deg))
     # Both links hang straight down at zero and swing backward (-x) as their
     # angle goes positive.
-    x = -(L2 * math.sin(t2) + L3 * math.sin(t2 + t3))
+    # The leg triangle starts at the hip_fe pivot, HIP_FE_X_OFFSET_MM
+    # fore/aft of the hip_aa axis the targets are measured from.
+    x = params.HIP_FE_X_OFFSET_MM[leg_index] - (L2 * math.sin(t2) + L3 * math.sin(t2 + t3))
     z_eff = -(L2 * math.cos(t2) + L3 * math.cos(t2 + t3))
     y0 = outboard(leg_index) * L1
     c, s = math.cos(t1), math.sin(t1)
@@ -80,8 +83,8 @@ def test_zero_pose_is_exact():
     geometry) to ~1e-6deg after re-measuring SHIN_MM to 101.7 -- still
     utterly negligible, but past a naively tight threshold."""
     for leg in ALL_LEGS:
-        y = outboard(leg) * L1
-        for angle in ik.solve_leg_ik(0, y, -(L2 + L3), leg):
+        y = outboard(leg) * L1     # straight down from the hip_fe pivot
+        for angle in ik.solve_leg_ik(params.HIP_FE_X_OFFSET_MM[leg], y, -(L2 + L3), leg):
             assert abs(angle) < 1e-4, f"zero pose not exact for leg {leg}"
 
 

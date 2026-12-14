@@ -55,9 +55,10 @@ def leg_points(leg, angles):
         y0 = outboard(leg) * L1                  # rotate (y0, z_plane) about +x by t1
         return (x, y0 * c1 - z_plane * s1, y0 * s1 + z_plane * c1)
 
-    knee = (-L2 * math.sin(t2), -L2 * math.cos(t2))
+    off = params.HIP_FE_X_OFFSET_MM[leg]          # hip_fe pivot, fore/aft of hip_aa
+    knee = (off - L2 * math.sin(t2), -L2 * math.cos(t2))
     foot = (knee[0] - L3 * math.sin(t2 + t3), knee[1] - L3 * math.cos(t2 + t3))
-    return {"hip": (0.0, 0.0, 0.0), "link": place(0.0, 0.0),
+    return {"hip": (0.0, 0.0, 0.0), "link": place(off, 0.0),
             "knee": place(*knee), "foot": place(*foot)}
 
 
@@ -66,7 +67,7 @@ def presets(leg):
     o = outboard(leg)
     straight = L2 + L3
     return {
-        "Straight down": (0.0, o * L1, -straight),
+        "Straight down": (params.HIP_FE_X_OFFSET_MM[leg], o * L1, -straight),
         "Stand": (params.STANCE_X_OFFSET_MM, o * params.STANCE_WIDTH_MM,
                   -params.STAND_HEIGHT_MM),
         "Crouch": (params.STANCE_X_OFFSET_MM, o * params.STANCE_WIDTH_MM,
@@ -158,8 +159,9 @@ class PoseSession:
         if knee is None or hip_fe is None:
             reasons.append("no calibration record for hip_fe / knee")
         else:
-            if knee[1] > KNEE_UPPER_STOP_MAX_DEG:
-                reasons.append(f"knee bends {knee[1]:.0f} deg past 'straight' -- its "
+            if knee[1] > params.KNEE_STRAIGHT_DEG + KNEE_UPPER_STOP_MAX_DEG:
+                reasons.append(f"knee opens to {knee[1]:.0f} deg, past its straight-leg "
+                               f"{params.KNEE_STRAIGHT_DEG:.0f} -- its "
                                "zero is not the straight leg (halfway?)")
             if hip_fe[1] < HIP_FE_UPPER_STOP_MIN_DEG:
                 reasons.append(f"hip_fe only swings {hip_fe[1]:.0f} deg back from "

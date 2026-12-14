@@ -20,7 +20,7 @@ import time
 
 import cv2
 
-from .camera import Camera, CameraError, gstreamer_available
+from .camera import Camera, CameraError, DEFAULT_ROTATE, gstreamer_available
 from .webstream import MJPEGServer, DEFAULT_PORT
 
 
@@ -32,10 +32,9 @@ def build_parser():
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--rotate", type=int, default=270, choices=(0, 90, 180, 270),
-                   help="degrees to rotate each frame; 270 matches how the "
-                        "module is currently mounted (it was 180 before the "
-                        "camera was remounted)")
+    p.add_argument("--rotate", type=int, default=DEFAULT_ROTATE, choices=(0, 90, 180, 270),
+                   help="degrees to rotate each frame clockwise (default "
+                        "params.CAMERA_ROTATE_DEG, how the camera is mounted)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help=f"browser stream port (default {DEFAULT_PORT})")
     p.add_argument("--window", action="store_true",

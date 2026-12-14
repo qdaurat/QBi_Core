@@ -70,3 +70,48 @@ class EyesClient:
             return True
         except OSError:
             return False
+
+
+def eyes_running(address=params.EYES_SOCKET):
+    """True if an eyes process holds the command socket."""
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        probe.bind(address)
+    except OSError:
+        return True                                  # taken: eyes are up
+    finally:
+        probe.close()
+    return False
+
+
+def start_eyes(wait_s=5.0):
+    """Start `python3 -m qbi_eyes.qbi_eyes` if no eyes are running.
+
+    Returns the Popen to stop later (terminate() = SIGTERM, which switches the
+    panels off), or None if eyes were already running or did not come up --
+    eyes that someone else started are never ours to stop."""
+    import subprocess
+    import sys
+    if eyes_running():
+        return None
+    proc = subprocess.Popen([sys.executable, "-m", "qbi_eyes.qbi_eyes"])
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if eyes_running():
+            return proc
+        if proc.poll() is not None:
+            return None
+        time.sleep(0.1)
+    return proc
+
+
+def stop_eyes(proc):
+    """Stop eyes started by start_eyes()."""
+    import subprocess
+    if proc is None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        proc.kill()

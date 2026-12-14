@@ -46,14 +46,21 @@ camera, a gait engine, and the servo bus.
 - **Compute**: Raspberry Pi 5 (4 cores, 8GB), Ubuntu 24.04.
   Note it's Ubuntu, not Raspberry Pi OS: `python3-picamera2` has no apt
   candidate here, which is why vision uses GStreamer/libcamerasrc instead.
-- **Vision**: Arducam Camera Module 3 Wide (IMX708) on the **CAM0** connector.
-  Requires `dtoverlay=imx708,cam0` and `camera_auto_detect=0` in
-  `/boot/firmware/config.txt` (already applied). Needs Raspberry Pi's libcamera
+- **Vision**: Arducam Camera Module 3 Wide (IMX708). **On this robot it is
+  on CAM1** (`dtoverlay=imx708,cam1`, `camera_auto_detect=1`; checked
+  2026-12-12, the sensor binds on `/dev/media0`) -- an earlier setup used
+  CAM0 with `camera_auto_detect=0`. Needs Raspberry Pi's libcamera
   (`v0.8.0+rpt20261104`, source in `~/third_party/libcamera`, installed in
   `~/.local/libcamera`): **run `source ~/.local/libcamera/env.sh` before anything
   that opens the camera**, or Ubuntu's 0.2.0 loads and finds no camera.
-  Frames are rotated **270** by default to match how the module is
-  mounted — it was 180 until the camera was remounted.
+  On this robot it was built 2026-12-12 by `~/third_party/build_libcamera.sh`
+  (log next to it; PiSP pipeline + GStreamer plugin only, ~10 min on 3
+  cores); `camera.py` then reads 1280x720 at 29 fps.
+  Frames are rotated **`params.CAMERA_ROTATE_DEG` = 270 clockwise** on top
+  of libcamera's own **180**: the device tree gives the IMX708 `rotation =
+  180`, and libcamera applies it. Frames read raw off the sensor (bypassing
+  libcamera) need 90 instead -- that is how it was briefly set to 90 on
+  2026-12-12. Every camera script defaults to that parameter.
 - **IMU**: BNO085 9-axis on I2C bus 1 (Pi SDA/SCL), address 0x4b (falls
   back to 0x4a). On the PHAT it solders to the U7 header (VCC on pad 1, the
   end toward J4). **Fitted 2026-12-05**: `i2cdetect -y 1` shows 0x40
@@ -73,8 +80,12 @@ camera, a gait engine, and the servo bus.
   records `mount_yaw_deg`, and a file from another mount is ignored with a
   warning). It reads roll ~0, pitch +0.4 standing. Re-run `--level` after
   changing the mount yaw. Nothing acts on attitude now (see `qbi_monitor`).
-- **Audio out**: USB speaker, ALSA **card 2** (`UACDemoV1.0`). Cards 0/1 are
-  HDMI and there is no `~/.asoundrc`, so anything played without an explicit
+- **Audio out**: USB speaker. Was ALSA card 2 (`UACDemoV1.0`); **since
+  2026-12-12 it is card 0, `Device` ("USB PnP Audio Device")**, found by
+  `voice.py`'s name hints either way. `voice.py` plays through
+  `mpg123 -o alsa -a plughw:N,0` -- without `-o alsa` mpg123 tries JACK and
+  segfaults silently. Volume is at max (`Speaker Playback Volume` 1008).
+  Before that: cards 0/1 were HDMI and there is no `~/.asoundrc`, so anything played without an explicit
   device goes to HDMI -- always resolve the card by name via
   `qbi_monitor.voice`.
 - **Lidar**: SLAMTEC RPLidar C1 (model 0x41, firmware 1.02) at 460800 baud
@@ -299,8 +310,12 @@ QBi_Core/
   `freq`. Two gaits only — `gait_schedule()` raises on anything else, and
   `bound` is gone: `walk` (4-beat crawl, `WALK_DUTY` 0.85, ONE foot up at a
   time so there is always a support triangle) and `trot` (diagonal pairs,
-  duty 0.5, only ever a support *line* — it rocks, see `GAIT`). `walk` is
-  the default and the one everything is tuned for. Differential steering via
+  only ever a support *line* — it rocks, see `GAIT`). **`trot` is the
+  default since 2026-12-11**: `TROT_DUTY` 0.60 (each foot 40% in the air,
+  all four down 10% after each pair lands; 0.50 = 50% in the air, no
+  all-down window), `TROT_FREQ` 1.0 Hz (its own rate; `walk` keeps
+  `WALK_FREQ`), body sway off (`BODY_SHIFT_Y_MM` 0). `walk` was the default
+  before and what the older tuning was done on. Differential steering via
   `stride_for_leg()`. Pure math — no I/O, fully unit-testable.
   The swing is a **cycloid**: a cubic Hermite in travel that enters and
   leaves at the stance's own speed, plus a raised-cosine arc that leaves and
@@ -342,8 +357,9 @@ QBi_Core/
   Lateral foot motion comes from hip_aa either way.
   `march_in_place` (`params.MARCH_IN_PLACE`, **off**) — whether the legs keep
   cycling while standing with nothing commanded. That was a TUNING aid for
-  the sync/acceleration work and is done; `qbi_keyboard_teleop` turns it back
-  on, everything else stands still. It is a fade, not a switch: `_march`
+  the sync/acceleration work and is done. It is off everywhere (the
+  keyboard teleop had it on until 2026-12-11);
+  `--march-in-place` turns it on for a run. It is a fade, not a switch: `_march`
   ramps the step arc (and the sideways lean) in and out with the stride's own
   smoothing, so a foot already airborne when the stick centres is set down
   rather than dropped.
@@ -453,9 +469,9 @@ read, but purely as telemetry for the status line.
   gamepad, so a bad motion can be blamed on (or cleared of) the pad. WASD
   translates, `z`/`c` turns, `ijkl`/`uo` are the gestures (they imply L2,
   since a terminal cannot report a held modifier). Momentary: a key is
-  "down" while auto-repeat keeps arriving. **Marching in place is ON here**
-  (`defaults={"march_in_place": True}`) — this is the bench tool the
-  foot-lift tuning is done from.
+  "down" while auto-repeat keeps arriving. Marching in place is **off**
+  here too since 2026-12-11 (it stands still with nothing pressed);
+  `--march-in-place` turns it on for a run.
 - `RobotController.ramp_from_measured()` — because servos run unlimited, the
   first command after torque-on would otherwise snap across the gap between
   the robot's real pose and the gait's. The ramp reads measured positions,
@@ -470,6 +486,18 @@ read, but purely as telemetry for the status line.
   someone, so it composes with `&&`.
 - `qbi_following_person.py` — proportional turn-and-approach on bearing and
   closeness, with a lost-target grace period. Optional bark.
+- **`qbi_find_follow_bark.py` — THE DEMO** (2026-12-12): `FindFollowBark`
+  subclasses `FollowingPerson`. Searching = turn in place in bursts (1.2 s
+  turn, 0.8 s pause so YOLO gets sharp frames), eyes `look_around`; found =
+  eyes `surprised` + bark; following = eyes `angry`, `look` aimed at the
+  person's head 5 Hz (`eye_aim`: eyes' +x is the robot's LEFT, the bearing's
+  +offset is the image's RIGHT, so x = -offset); arrived = bark again
+  (6 s cooldown); lost = `confused`, then searching again. Starts the eyes
+  if none are running (`command_link.start_eyes`), and re-execs itself with
+  `~/.local/libcamera/env.sh` loaded, so no `source` is needed. Dry run
+  unless `--hardware`; `--stream` serves the annotated feed on :8080.
+  Dry-run checked on the robot 2026-12-12 (camera, YOLO, eyes, speaker all
+  up); not yet run with a person or on the floor.
 
 ### `qbi_eyes` — animated OLED eyes
 One process (`qbi_eyes.py`, eventually started at boot) owns both panels;
@@ -581,8 +609,19 @@ daemon, `qbi_runstop.py` (systemd `qbi-runstop`, SCHED_FIFO), owns GPIO22
 
 ### `qbi_hq` — one-leg joint calibration
 - `qbi_leg_calibration.py` (all legs FL, FR, RL, RR in turn; `--leg FL`,
-  `--legs RL RR`, `--joints knee`, `--dry-run`) — torque off; per joint you hand-move it FIRST END -> MIDDLE (the IK zero:
-  hip link horizontal / thigh straight down / leg straight) -> SECOND END.
+  `--legs RL RR`, `--joints knee`, `--dry-run`) — torque off; per joint
+  you hand-move it FIRST END -> MIDDLE -> SECOND END, each stage drawn on
+  screen. The MIDDLE is the leg STRAIGHT DOWN; hip_aa and hip_fe read 0
+  there, the knee **`params.KNEE_STRAIGHT_DEG` (+33)**: on the bent shin,
+  "looks straight" is ~33 deg off the IK's straight (knee axis -> ball in
+  line with the thigh), measured 2026-12-11. That parameter is LIVE --
+  applied on top of `CALIB_OFFSETS` in every angle<->steps conversion
+  (`ServoDriver`, `qbi_jog_joint.to_steps/to_logical`, the calibration
+  tools) -- so changing it moves every knee with no recalibration; records
+  note the value their stops were measured with (`knee_straight_deg`).
+  The IK also takes `params.HIP_FE_X_OFFSET_MM` (-20): foot targets are
+  relative to the hip_aa axis, the leg triangle starts at hip_fe, 20 mm
+  toward the tail (CAD).
   It reads the servo continuously and unwraps the motion, so it solves
   **`MOTOR_DIRS` as well as `CALIB_OFFSETS`** (the knee's ~180 deg fold
   included, which two-pose homing cannot) -- the route after a servo swap
@@ -792,12 +831,12 @@ deadlines over 400 ticks**.
 - **The camera only works with `~/.local/libcamera/env.sh` sourced.** Ubuntu's
   `libcamera0.2` has no PiSP pipeline, so it cannot drive a Pi 5 camera. Nothing
   sources the file automatically yet, so a boot service must. Person detection on
-  live images and the 270 rotation are not confirmed (nobody was in view on
+  live images are not confirmed (nobody was in view on
   2026-11-22). `camera.py`'s `_diagnose()` message still says CAM1.
-- **The follow behavior's camera orientation is inconsistent.** The camera is
-  mounted for `rotate=270`, but `VisionSource` defaults to 180 and `camera.py` to
-  90. And with 90/270, `CameraGeometry.from_camera()` keeps the UNrotated width,
-  so a person dead centre reads **-25 degrees**.
+- **Bearing on rotated frames: fixed 2026-12-12.** `CameraGeometry.from_camera()`
+  now rotates K with the frame (`CameraGeometry.rotated`); it used to keep the
+  sensor's landscape K, so a person dead centre of the portrait frame read -25
+  degrees. `TargetBearing.head_frac` gives the head's height in the frame (eyes).
 - **`unattended-upgrades` can eat a core for ~15 minutes at any time** (it used
   10m40s of CPU during a benchmark on 2026-11-22). Not disabled.
 - **Camera not calibrated yet** — intrinsics are FOV-estimated (94.2°

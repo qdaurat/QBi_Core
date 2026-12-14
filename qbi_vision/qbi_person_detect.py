@@ -19,7 +19,7 @@ import time
 
 import cv2
 
-from .camera import Camera, CameraError
+from .camera import Camera, CameraError, DEFAULT_ROTATE
 from .detector import PersonDetector, draw_detections, DEFAULT_MODEL
 from .geometry import CameraGeometry
 from .tracker import PersonTracker
@@ -34,7 +34,7 @@ def build_parser():
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--fps", type=int, default=10)
-    p.add_argument("--rotate", type=int, default=270, choices=(0, 90, 180, 270))
+    p.add_argument("--rotate", type=int, default=DEFAULT_ROTATE, choices=(0, 90, 180, 270))
     p.add_argument("--model", default=str(DEFAULT_MODEL))
     p.add_argument("--imgsz", type=int, default=320,
                    help="YOLO input size (320 is ~4x cheaper than 640)")

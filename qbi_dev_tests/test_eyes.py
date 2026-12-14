@@ -298,6 +298,55 @@ def test_a_missing_panel_or_bus_does_not_raise():
     panel.close()
 
 
+def test_gui_turns_page_requests_into_eyes_commands_and_nothing_else():
+    from qbi_eyes.qbi_eyes_gui import command_for
+    from qbi_eyes.moods import MOODS
+    from qbi_eyes.gestures import GESTURES
+    for m in MOODS:
+        assert command_for({"mood": m}) == m
+    for g in GESTURES:
+        assert command_for({"gesture": g}) == g
+    assert command_for({"center": True}) == "center"
+    assert command_for({"look": [0.5, -0.25]}) == "look 0.50 -0.25"
+    assert command_for({"look": [9, -9]}) == "look 1.00 -1.00", "clamped to -1..1"
+    for junk in (None, [], {}, {"mood": "bogus"}, {"gesture": "rm -rf"},
+                 {"look": [1]}, {"look": ["a", 0]}, {"look": [float("nan"), 0]}):
+        assert command_for(junk) is None, junk
+
+
+def test_gui_http_sends_through_the_client_and_reports_no_eyes():
+    import json as _json
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from qbi_eyes.qbi_eyes_gui import make_handler
+
+    class FakeClient:
+        def __init__(self):
+            self.sent, self.up = [], True
+        def send(self, line):
+            self.sent.append(line)
+            return self.up
+    client = FakeClient()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(client))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        def post(body):
+            req = urllib.request.Request(url + "/api/cmd", data=_json.dumps(body).encode(), method="POST")
+            return _json.loads(urllib.request.urlopen(req, timeout=5).read())
+        assert "QBi eyes" in urllib.request.urlopen(url + "/", timeout=5).read().decode()
+        assert post({"mood": "happy"}) == {"ok": True, "command": "happy"}
+        assert post({"mood": "nope"})["ok"] is False
+        client.up = False
+        r = post({"gesture": "wink"})
+        assert r["ok"] is False and "not running" in r["error"]
+        assert client.sent == ["happy", "wink"], client.sent
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     passed = 0

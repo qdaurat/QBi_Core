@@ -66,7 +66,7 @@ JOINT_TYPES = ["hip_aa", "hip_fe", "knee"]
 # EEPROM: a servo whose Phase disagrees moves direction into a second,
 # invisible place, and a homing run will silently fold the difference into
 # CALIB_OFFSETS instead of failing.
-CALIB_OFFSETS = [10.55, 100.37, -90.0, -6.24, -81.83, 9.05, -0.97, 91.93, -90.0, 6.33, -102.22, 5.01]
+CALIB_OFFSETS = [8.44, 102.13, -91.14, 8.17, -81.91, 9.32, 23.2, 91.67, -89.03, -1.85, -102.22, 5.19]
 MOTOR_DIRS = [-1, -1, -1, -1, 1, 1, 1, -1, -1, 1, 1, 1]
 
 # Direction pin for the half-duplex buffer: HIGH = Pi drives the bus,
@@ -157,10 +157,33 @@ SERVO_TUNED_REGISTERS = {
 # matter once real foot-position/IK-driven motion needs to be accurate
 # (walking, the accuracy square test) -- update these before trusting that.
 BODY_LENGTH_MM = 185.0
-BODY_WIDTH_MM = 73.0
-HIP_LINK_MM = 42.0
+BODY_WIDTH_MM = 100.2
+HIP_LINK_MM = 42.9
 THIGH_MM = 90.0
-SHIN_MM = 103
+SHIN_MM = 105
+
+# The knee's angle, in the IK's terms, when the shin LOOKS straight (in
+# line with the thigh, at its open stop -- the calibration's MIDDLE). The
+# IK's knee 0 means the line knee axis -> ball continues the thigh, and on
+# this bent shin those differ: measured on the robot 2026-12-11, the knee
+# read ~33 deg more bent than it was (commanding a 100 mm stand gave 140,
+# the 170 stand gave a near-straight leg, and RL held in the CAD stand pose
+# read -92 against the CAD's -59).
+#
+# LIVE: applied on top of CALIB_OFFSETS wherever a knee angle is converted
+# to or from servo steps (ServoDriver, the jog screen / poser, the
+# calibration tools), so changing this number alone moves every knee -- no
+# recalibration. The calibration records note the value their stops were
+# measured with and are shifted by any change.
+KNEE_STRAIGHT_DEG = 30.0
+
+# Where the hip_fe pivot sits fore/aft of the hip_aa axis, per leg (FL, FR,
+# RL, RR), mm, +x forward. From the CAD (2026-12-11): the two midplanes are
+# 20mm apart and hip_fe is toward the TAIL, so -20. The IK's foot targets
+# are relative to the hip_aa axis (HIP_ORIGINS_MM); the leg triangle starts
+# here. The same on all four legs (confirmed 2026-12-11).
+HIP_FE_X_OFFSET_MM = (-20.0, -20.0, -20.0, -20.0)
+# HIP_FE_X_OFFSET_MM = (-15.0, -15.0, -15.0, -15.0)
 
 # BODY_LENGTH_MM / BODY_WIDTH_MM are measured HIP_AA AXIS TO HIP_AA AXIS --
 # front axis to rear axis, and left axis to right axis. Not chassis edges,
@@ -210,7 +233,7 @@ HIP_ORIGINS_MM = (
 # Re-measure after moving the battery, Pi, or camera -- those are the heavy
 # parts and they dominate this number. The y and z terms are unused: y is
 # assumed 0 by symmetry, and nothing reads z.
-COM_OFFSET_MM = (55.0, 0.0, -25.0)
+COM_OFFSET_MM = (0.0, 0.0, 0.0)   # feet under hip_aa: x = +-BODY_LENGTH_MM/2 (2026-12-11)
 
 
 
@@ -370,7 +393,7 @@ WALK_FREQ = 0.35
 #           back on "walk". Note gait_engine reads WALK_FREQ regardless of
 #           which gait is selected, so a trot inherits the crawl's cycle
 #           rate unless you change it deliberately.
-GAIT = "walk"
+GAIT = "trot"   # default since 2026-12-11 (diagonal pairs, 1 Hz); --gait walk for the crawl
 
 # Diagonal pairs, half a cycle apart, indexed FL, FR, RL, RR.
 # Do NOT try to reach this by setting WALK_DUTY to 0.5 and leaving the crawl
@@ -379,7 +402,16 @@ GAIT = "walk"
 # right). That is a PACE, and it rocks the robot side to side far worse than
 # a trot does. The phases are what make a trot, not the duty.
 TROT_PHASES = (0.0, 0.5, 0.5, 0.0)
+# Fraction of the cycle each foot is ON the ground. 0.60 = each foot 40% in
+# the air; the pairs are half a cycle apart, so after each pair lands all
+# four feet are down for (duty - 0.5) = 10% of the cycle, twice per cycle.
+# 0.55 -> 45% in the air and 5% all-down. Must stay >= 0.5 (below that the
+# pairs' swings overlap and only one foot is down).
 TROT_DUTY = 0.50
+
+# Trot cycle rate, Hz (one full cycle = both pairs stepped once). Separate
+# from WALK_FREQ: the crawl stays at its own rate.
+TROT_FREQ = 1.0
 
 # Feet that must stay on the ground, per gait. This is the invariant each
 # schedule exists to provide, and gait_engine checks the ACTIVE gait against
@@ -390,7 +422,7 @@ GAIT_MIN_FEET_DOWN = {"walk": 3, "trot": 2}
 # -- stance geometry (mm) --------------------------------------------------
 
 # Body height, hip axis to ground.
-STAND_HEIGHT_MM = 140.0
+STAND_HEIGHT_MM = 170.0   # hip axis to ground; was 140 (2026-12-11, from the CAD stand pose)
 SIT_HEIGHT_MM = 70.0
 
 # How far outboard each foot plants. Defaults to the hip link's own length,
@@ -450,7 +482,7 @@ STANCE_X_OFFSET_MM = COM_OFFSET_MM[0]
 # one all-four-down gap, so this number is a request, not a guarantee. See
 # BODY_SHIFT_MAX_ACC_MM_S2, and check GaitEngine.body_shift_limited_by
 # reads None rather than "acc".
-BODY_SHIFT_Y_MM = 15.0
+BODY_SHIFT_Y_MM = 0.0     # OFF for now (2026-12-11); was 15. --body-shift-y-mm 15 turns it on
 
 # How violently the body is allowed to make that sideways move.
 #
@@ -693,7 +725,7 @@ BARK_MIN_GAP_S = 1.1
 # confirmed: no panels on the PHAT yet (2026-12-06).
 EYES_PANELS = {
     "left": {"bus": 0, "address": 0x3C, "pins": "left"},
-    "right": {"bus": 3, "address": 0x3C, "pins": "left"},
+    "right": {"bus": 3, "address": 0x3C, "pins": "right"},   # mounted the other way round (2026-12-12)
 }
 
 # Panel brightness, 0-255. Moderate on purpose: these OLEDs burn in, and the
@@ -810,3 +842,11 @@ SERVO_CHAINS = {
 # shared Goal_Velocity -- which is the bowed foot path the whole paragraph
 # above exists to describe. It is not a "no limit" value like SERVO_SPEED=0.
 SYNC_MOVE_FRACTION = 0.8
+
+# Degrees each camera frame is rotated (clockwise) to make it upright, as the
+# camera is mounted, ON TOP OF what libcamera already does: the device tree
+# gives the IMX708 `rotation = 180`, so libcamera turns every frame 180
+# itself. Checked 2026-12-12: raw sensor frames need 90, libcamera frames
+# (what camera.py reads) need 270. The rotated frame is portrait. Every
+# camera script defaults to this; --rotate overrides it.
+CAMERA_ROTATE_DEG = 270

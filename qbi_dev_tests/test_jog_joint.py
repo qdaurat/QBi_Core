@@ -163,12 +163,15 @@ class _FLKneeAsOnTheRobot:
 
     def __enter__(self):
         self.saved = (list(params.CALIB_OFFSETS), list(params.MOTOR_DIRS))
+        self.knee_straight = params.KNEE_STRAIGHT_DEG
+        params.KNEE_STRAIGHT_DEG = 0.0     # that day's numbers had no knee correction
         params.CALIB_OFFSETS[FL_KNEE], params.MOTOR_DIRS[FL_KNEE] = 6.33, -1
         params.CALIB_OFFSETS[FL_HIP_FE], params.MOTOR_DIRS[FL_HIP_FE] = 100.37, -1
         return self
 
     def __exit__(self, *exc):
         params.CALIB_OFFSETS[:], params.MOTOR_DIRS[:] = self.saved
+        params.KNEE_STRAIGHT_DEG = self.knee_straight
 
 
 def crouched_session():
@@ -211,6 +214,32 @@ def test_small_nudge_off_the_stop_is_allowed():
         s.set_step(1.0)
         assert s.nudge(-1), s.message                        # 90 -> 89, still in the pad
         assert abs(s.target(FL_HIP_FE) - 89.0) < 0.2
+
+
+def test_knee_straight_deg_moves_every_knee_reading_and_command():
+    """KNEE_STRAIGHT_DEG is live: changing it shifts what a knee reads and
+    where a commanded angle lands, by the same amount, in the jog/poser
+    conversion and in ServoDriver alike. Other joints do not move."""
+    from qbi_hardware.servo_driver import ServoDriver
+    drv = ServoDriver.__new__(ServoDriver)
+    drv.calib_offsets, drv.motor_dirs = params.CALIB_OFFSETS, params.MOTOR_DIRS
+    saved = params.KNEE_STRAIGHT_DEG
+    try:
+        for ks in (0.0, 33.0, 20.0):
+            params.KNEE_STRAIGHT_DEG = ks
+            for i in range(12):
+                for steps in (1500, 2048, 2600):
+                    a = jog.to_logical(i, steps)
+                    assert abs(drv.steps_to_degrees(i, steps) - a) < 1e-9
+                    assert abs(jog.to_steps(i, a) - steps) <= 1
+            params.KNEE_STRAIGHT_DEG = 0.0
+            base = [jog.to_logical(i, 2300) for i in range(12)]
+            params.KNEE_STRAIGHT_DEG = ks
+            for i in range(12):
+                want = ks if params.JOINT_TYPES[i % 3] == "knee" else 0.0
+                assert abs(jog.to_logical(i, 2300) - base[i] - want) < 1e-9
+    finally:
+        params.KNEE_STRAIGHT_DEG = saved
 
 
 def main():

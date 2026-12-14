@@ -817,9 +817,9 @@ def build_parser():
                    help="servo Goal_Velocity; 0 = unlimited (the default). "
                         "A positive value SLOWS the joints and will make a "
                         "trot stutter -- only for deliberate slow motion")
-    p.add_argument("--ramp", type=float, default=0.0, metavar="SEC",
+    p.add_argument("--ramp", type=float, default=1.5, metavar="SEC",
                    help="ease from the servos' measured pose into the gait "
-                        "over this long at startup (default 1.5, 0 disables)")
+                        "over this long at startup (default 1.5, 0 = off)")
     p.add_argument("--duration", type=float, default=None, metavar="SEC",
                    help="stop automatically after this long")
     p.add_argument("--port", default=params.SERIAL_PORT)

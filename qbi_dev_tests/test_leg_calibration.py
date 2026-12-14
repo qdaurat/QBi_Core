@@ -150,6 +150,45 @@ def test_writing_legs_in_turn_keeps_the_earlier_ones():
     assert dirs[3:9] == saved[1][3:9], dirs
 
 
+def test_straight_leg_middle_reads_knee_straight_deg():
+    """The MIDDLE is the straight leg: hip_aa and hip_fe 0, the knee
+    params.KNEE_STRAIGHT_DEG -- what the IK calls straight is that far
+    from the shin looking straight."""
+    assert cal.middle_angles(0) == [0.0, 0.0, float(params.KNEE_STRAIGHT_DEG)]
+
+
+def test_a_middle_away_from_zero_reads_its_own_angle():
+    """Knee held at the stand pose (-55), folded end 125 further, open end
+    55 the other way: the middle reads -55, the ends -180 and 0, and the
+    straight leg's stop now counts toward direction (it is 55 away)."""
+    from qbi_hq.qbi_jog_joint import to_logical
+    i = 2                                         # fl_knee
+    zero_steps = 2048 + 300                       # raw +26.4 deg
+    for d in (+1, -1):                            # either servo polarity
+        r = cal.solve_joint("knee", 0, zero_steps, -125.0 * d, 55.0 * d, middle_deg=-55.0,
+                            zero_shift=params.KNEE_STRAIGHT_DEG)
+        assert r["dir"] == d and not r["errors"], r
+        assert abs(r["end_1_deg"] + 180.0) < 1e-6 and abs(r["end_2_deg"]) < 1e-6, r
+        saved = (params.CALIB_OFFSETS[i], params.MOTOR_DIRS[i])
+        params.CALIB_OFFSETS[i], params.MOTOR_DIRS[i] = r["offset"], r["dir"]
+        try:
+            assert abs(to_logical(i, zero_steps) + 55.0) < 0.01
+        finally:
+            params.CALIB_OFFSETS[i], params.MOTOR_DIRS[i] = saved
+
+
+def test_drawings_exist_for_every_stage_and_mirror_on_the_right():
+    for jt in params.JOINT_TYPES:
+        for stage in (0, "mid", 1):
+            for leg in range(4):
+                lines = cal.drawing(jt, stage, leg)
+                assert len(lines) >= 3 and any("o" in ln for ln in lines), (jt, stage, leg)
+    left, right = cal.drawing("hip_aa", 0, 0), cal.drawing("hip_aa", 0, 1)
+    assert left[1].index("body") > left[1].index("A")       # body to the leg's right
+    assert right[1].index("body") < right[1].index("A")     # mirrored on a right leg
+    assert "STRAIGHT" in "\n".join(cal.drawing("knee", "mid", 0))
+
+
 def main():
     tests = [v for k, v in sorted(globals().items())
              if k.startswith("test_") and callable(v)]

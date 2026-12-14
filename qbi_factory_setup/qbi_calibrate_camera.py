@@ -27,6 +27,7 @@ import cv2
 import numpy as np
 import yaml
 
+import qbi_robot_parameters as params
 from qbi_vision.camera import Camera, CameraError
 from qbi_vision.webstream import MJPEGServer, DEFAULT_PORT
 
@@ -174,7 +175,7 @@ def build_parser():
     p.add_argument("--auto-interval", type=float, default=1.5, metavar="SEC")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
-    p.add_argument("--rotate", type=int, default=180, choices=(0, 90, 180, 270))
+    p.add_argument("--rotate", type=int, default=params.CAMERA_ROTATE_DEG, choices=(0, 90, 180, 270))
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--no-stream", action="store_true",
                    help="don't serve the live view")

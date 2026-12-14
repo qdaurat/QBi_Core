@@ -63,12 +63,18 @@ class FollowingPerson:
         gait = self.controller.gait
         gait.set_stand(True)
 
+        self._banner()
+        # Servos run at unlimited speed: ease from where the legs really are
+        # to the gait's first pose before the first command (no-op dry).
+        # While the runstop is engaged, step() ramps once torque is allowed.
+        if not getattr(self.controller.driver, "runstopped", False):
+            self.controller.ramp_from_measured()
+
         started = time.monotonic()
         next_tick = started
-        self._banner()
 
         try:
-            while True:
+            while not self.controller.halted:
                 now = time.monotonic()
                 if duration is not None and now - started >= duration:
                     break

@@ -241,16 +241,28 @@ def _decode(buf):
                     reason=reason)
 
 
-def _read_consistent(mm, attempts=50):
-    for _ in range(attempts):
+# How long a reader keeps retrying while the daemon is mid-write. The
+# daemon is Python: a thread switch can pause it between the two halves of a
+# write for a few milliseconds, and a reader that gives up sooner reports a
+# healthy daemon as "not running" (a false runstop).
+READ_RETRY_S = 0.02
+
+
+def _read_consistent(mm, budget_s=READ_RETRY_S):
+    deadline = time.monotonic() + budget_s
+    spins = 0
+    while True:
         gen1 = struct.unpack_from("<I", mm, _GEN_OFFSET)[0]
-        if gen1 & 1:
-            continue
-        raw = mm[:SIZE]
-        gen2 = struct.unpack_from("<I", mm, _GEN_OFFSET)[0]
-        if gen1 == gen2:
-            return _decode(raw)
-    return None
+        if not gen1 & 1:
+            raw = mm[:SIZE]
+            gen2 = struct.unpack_from("<I", mm, _GEN_OFFSET)[0]
+            if gen1 == gen2:
+                return _decode(raw)
+        if time.monotonic() >= deadline:
+            return None
+        spins += 1
+        if spins > 50:
+            time.sleep(0.0002)      # let the writer's thread run
 
 
 # -- the bus-owner record ------------------------------------------------------------

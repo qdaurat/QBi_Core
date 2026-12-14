@@ -3,8 +3,6 @@
 # ({python} and {repo} are filled in at install time.)
 [Unit]
 Description=QBi runstop / power button daemon
-After=dev-gpiochip4.device
-Wants=dev-gpiochip4.device
 
 [Service]
 Type=simple

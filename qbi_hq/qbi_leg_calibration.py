@@ -10,16 +10,22 @@ Torque is OFF the whole time: you move each joint by hand. For every joint
 the script asks for three poses, in this order:
 
     1. FIRST END    push the joint against one mechanical stop  -> Enter
-    2. MIDDLE       hold it at the joint's ZERO pose            -> Enter
+    2. MIDDLE       hold the leg STRAIGHT DOWN               -> Enter
     3. SECOND END   push it against the other mechanical stop   -> Enter
 
-The MIDDLE is the IK's zero, not "halfway between the stops":
-    hip_aa  hip link horizontal (foot straight below the hip, |y| = L1)
-    hip_fe  thigh hanging straight down
-    knee    shin in line with the thigh (leg straight)
+Each prompt draws where the leg should be.
+
+The MIDDLE is the same pose for all three joints: the WHOLE LEG STRAIGHT
+DOWN, the ball of the foot right under the hip, seen from behind and from
+the side (body level). hip_aa and hip_fe read 0 there. The knee reads
+params.KNEE_STRAIGHT_DEG (+33): the shin looking straight is not what the
+IK calls straight (knee axis -> ball in line with the thigh); measured on
+the robot 2026-12-11, the knee read ~33 deg more bent than it really was.
+The knee's straight pose is ON its open stop, and hip_fe's on its forward
+stop: that is fine, the far end of each gives the direction.
 
 What it solves, per joint:
-    CALIB_OFFSETS  from the MIDDLE pose alone (logical 0 there).
+    CALIB_OFFSETS  from the MIDDLE pose alone (it reads middle_angles there).
     MOTOR_DIRS     from which way the joint turned to reach each end. The
                    script names each end ("thigh BACKWARD", ...) and knows its
                    logical sign from ik_solver's convention, so a servo with
@@ -75,13 +81,81 @@ JOINT_ENDS = {
     "hip_fe": (("BACKWARD: thigh swung toward the tail", +1),
                ("FORWARD: thigh swung toward the nose", -1)),
     "knee": (("FOLDED: shin folded forward as far as it goes", -1),
-             ("OPEN: shin swung back the other way (may be at straight)", +1)),
+             ("OPEN: leg STRAIGHT, shin swung back as far as it goes", +1)),
 }
+
+# The MIDDLE is the same pose for all three joints: the WHOLE LEG STRAIGHT
+# DOWN, the ball of the foot right under the hip, seen from behind and from
+# the side. hip_aa and hip_fe read 0 there; the knee reads
+# params.KNEE_STRAIGHT_DEG, not 0 -- see that parameter.
 ZERO_POSE = {
-    "hip_aa": "hip link HORIZONTAL (foot straight below the hip)",
-    "hip_fe": "thigh hanging STRAIGHT DOWN",
-    "knee": "leg STRAIGHT (shin in line with the thigh)",
+    "hip_aa": "leg STRAIGHT DOWN: seen from BEHIND, the leg hangs straight down",
+    "hip_fe": "leg STRAIGHT DOWN: seen from the SIDE, thigh hanging straight down",
+    "knee": "leg STRAIGHT: shin in line with the thigh, ball under the hip",
 }
+
+# Where the leg should be at each stage, as (picture, note) lines. Side
+# views: robot's nose to the RIGHT, H = hip_aa axis, F = hip_fe pivot (20 mm
+# toward the tail), K = knee, o = ball. hip_aa: seen from BEHIND the robot,
+# drawn for a LEFT leg (body to its right); right legs get the mirror image.
+_STRAIGHT = [("     F──H", ""),
+             ("     ┃", ""),
+             ("     K", "leg STRAIGHT DOWN: thigh vertical, shin in line with it"),
+             ("     ┃", ""),
+             ("     o", "")]
+DRAWINGS = {
+    ("hip_fe", 0): [("  K━━━━━F──H", "thigh swung BACK to its stop (about horizontal)"),
+                    ("  ┃", ""),
+                    ("  o", "")],
+    ("hip_fe", "mid"): _STRAIGHT,
+    ("hip_fe", 1): [("     F──H", ""),
+                    ("     ┃", ""),
+                    ("     K", "thigh swung FORWARD to its stop (straight down)"),
+                    ("     ┃", ""),
+                    ("     o", "")],
+    ("knee", 0): [("     F──H", ""),
+                  ("     ┃ o", "shin FOLDED up flat against the thigh, to its stop"),
+                  ("     ┃ ┃", ""),
+                  ("     K━┛", "")],
+    ("knee", "mid"): _STRAIGHT,
+    ("knee", 1): [("     F──H", ""),
+                  ("     ┃", ""),
+                  ("     K", "leg STRAIGHT: shin in line with the thigh, to its stop"),
+                  ("     ┃", ""),
+                  ("     o", "")],
+    ("hip_aa", 0): [("    F━━━━A ▐ body", ""),
+                    ("   ╱", ""),
+                    ("  ╱", ""),
+                    (" o", "foot swung OUT, away from the body, to its stop")],
+    ("hip_aa", "mid"): [("    F━━━━A ▐ body", "A = hip_aa axis"),
+                        ("    ┃", ""),
+                        ("    ┃", "leg hangs STRAIGHT DOWN"),
+                        ("    o", "")],
+    ("hip_aa", 1): [("    F━━━━A ▐ body", ""),
+                    ("     ╲", ""),
+                    ("      ╲", ""),
+                    ("       o", "foot swung IN, under the body, to its stop")],
+}
+_MIRROR = str.maketrans("╱╲┛┗▐", "╲╱┗┛▌")
+_ART_W = 20
+
+
+def drawing(joint_type, stage, leg_index):
+    """Lines of the picture for one stage (0, 'mid', 1) of one joint."""
+    rows = DRAWINGS[(joint_type, stage)]
+    if joint_type == "hip_aa":
+        head = "(seen from BEHIND the robot)"
+        if leg_index not in LEFT_LEGS:
+            rows = [(a.replace(" body", "").ljust(_ART_W)[::-1].translate(_MIRROR)
+                     .replace("▌", "body ▌", 1), n) for a, n in rows]
+    else:
+        head = "(SIDE view)   tail <-        -> nose"
+    return [head] + [f"{a.ljust(_ART_W + 5)}{n}".rstrip() for a, n in rows]
+
+
+def middle_angles(leg_index=None):
+    """[hip_aa, hip_fe, knee] logical angles of the MIDDLE (straight-leg) pose."""
+    return [0.0, 0.0, float(params.KNEE_STRAIGHT_DEG)]
 
 
 def wrap_deg(deg):
@@ -113,10 +187,15 @@ def end_sign(joint_type, leg_index, which):
     return sign
 
 
-def solve_joint(joint_type, leg_index, zero_steps, travel_1, travel_2):
+def solve_joint(joint_type, leg_index, zero_steps, travel_1, travel_2, middle_deg=0.0,
+                zero_shift=0.0):
     """Solve one joint from its three poses.
 
-    zero_steps -- raw servo steps at the MIDDLE (zero) pose
+    zero_steps -- raw servo steps at the MIDDLE pose
+    middle_deg -- the joint's logical angle in that pose (0 = the IK zero;
+                  the straight-leg knee reads params.KNEE_STRAIGHT_DEG)
+    zero_shift -- added on top of the calibrated angle for this joint
+                  (KNEE_STRAIGHT_DEG for a knee), so it is not in the offset
     travel_1/2 -- unwrapped raw degrees from the middle to the first/second
                   end (positive = the servo's raw position increased)
 
@@ -124,7 +203,7 @@ def solve_joint(joint_type, leg_index, zero_steps, travel_1, travel_2):
     lists of problems ("errors" make the result unusable, "warnings" don't).
     """
     errors, warnings = [], []
-    offset = round(raw_deg(zero_steps), 2)
+    raw_mid = raw_deg(zero_steps)
     s1 = end_sign(joint_type, leg_index, 0)
     s2 = end_sign(joint_type, leg_index, 1)
 
@@ -146,19 +225,22 @@ def solve_joint(joint_type, leg_index, zero_steps, travel_1, travel_2):
     else:
         motor_dir = votes[0]
 
-    result = {"offset": offset, "dir": motor_dir,
+    # logical = (raw - offset) * dir + zero_shift, and the middle reads middle_deg
+    offset = (None if motor_dir is None
+              else round(raw_mid - (middle_deg - zero_shift) * motor_dir, 2))
+    result = {"offset": offset, "dir": motor_dir, "middle_deg": round(middle_deg, 2),
               "raw_travel_1": round(travel_1, 2),
               "raw_travel_2": round(travel_2, 2),
               "errors": errors, "warnings": warnings}
     if motor_dir is None:
         return result
 
-    end_1 = round(travel_1 * motor_dir, 2)
-    end_2 = round(travel_2 * motor_dir, 2)
+    end_1 = round(middle_deg + travel_1 * motor_dir, 2)
+    end_2 = round(middle_deg + travel_2 * motor_dir, 2)
     result["end_1_deg"] = end_1
     result["end_2_deg"] = end_2
 
-    lo_stop, hi_stop = min(end_1, end_2, 0.0), max(end_1, end_2, 0.0)
+    lo_stop, hi_stop = min(end_1, end_2, middle_deg), max(end_1, end_2, middle_deg)
     lo_safe, hi_safe = params.SAFE_RANGE_DEG_BY_JOINT_TYPE[joint_type]
     if lo_safe < lo_stop - SAFE_MARGIN_DEG or hi_safe > hi_stop + SAFE_MARGIN_DEG:
         warnings.append(f"safe range {lo_safe:g}..{hi_safe:g} reaches past the "
@@ -167,7 +249,7 @@ def solve_joint(joint_type, leg_index, zero_steps, travel_1, travel_2):
 
     # Commanded steps are CENTER + (offset + logical*dir) * k, with no wrap:
     # every pose between the stops must map inside the servo's 0..4095.
-    raw_ends = (offset + travel_1, offset + travel_2)
+    raw_ends = (raw_mid + travel_1, raw_mid + travel_2)
     if any(r < -180.0 or r >= 180.0 for r in raw_ends):
         warnings.append("the joint's range crosses the servo's 0/4095 seam "
                         f"(raw {raw_ends[0]:.1f} / {raw_ends[1]:.1f} deg): "
@@ -207,6 +289,11 @@ def _wait_tracking(bus, servo_id, tracker, prompt):
             print("\r      no fresh reading from the servo -- try Enter again")
 
 
+def _show(lines):
+    for ln in lines:
+        print("        " + ln)
+
+
 def calibrate_joint(bus, leg, j):
     index = leg * 3 + j
     name = params.JOINT_NAMES[index]
@@ -218,19 +305,28 @@ def calibrate_joint(bus, leg, j):
     while first is None:
         first = _read_steps(bus, servo_id)
     tracker = Unwrapper(first)
+    middle = middle_angles(leg)[j]
     gaps = []
+    _show(drawing(joint_type, 0, leg))
     _, at_1, g = _wait_tracking(bus, servo_id, tracker,
                                 f"1. FIRST END  -- {JOINT_ENDS[joint_type][0][0]}")
     gaps.append(g)
-    zero_steps, at_zero, g = _wait_tracking(bus, servo_id, tracker,
-                                            f"2. MIDDLE     -- {ZERO_POSE[joint_type]}")
+    _show(drawing(joint_type, "mid", leg))
+    zero_steps, at_zero, g = _wait_tracking(
+        bus, servo_id, tracker,
+        f"2. MIDDLE     -- {ZERO_POSE[joint_type]}"
+        + (f"  (recorded as {middle:+.1f} deg)" if middle else ""))
     gaps.append(g)
+    _show(drawing(joint_type, 1, leg))
     _, at_2, g = _wait_tracking(bus, servo_id, tracker,
                                 f"3. SECOND END -- {JOINT_ENDS[joint_type][1][0]}")
     gaps.append(g)
 
+    shift = middle if joint_type == "knee" else 0.0
     result = solve_joint(joint_type, leg, zero_steps,
-                         at_1 - at_zero, at_2 - at_zero)
+                         at_1 - at_zero, at_2 - at_zero, middle, zero_shift=shift)
+    if joint_type == "knee":
+        result["knee_straight_deg"] = shift
     if max(gaps) > GAP_WARN_S:
         result["warnings"].append(f"the servo went quiet for {max(gaps):.2f} s "
                                   "while moving -- if it moved fast then, the "

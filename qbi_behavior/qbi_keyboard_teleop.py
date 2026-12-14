@@ -21,10 +21,9 @@ and the newest wins, so rolling from w to a strafes instead of doing both.
     b         bark (one press, one bark)
     q         relax and quit               (Ctrl-C works too)
 
-The legs MARCH IN PLACE here -- they keep lifting and setting back down with
-nothing commanded, which is what makes this the bench tool for tuning a foot
-lift. qbi_controller_teleop stands still instead; pass --no-march-in-place to
-match it.
+The robot stands still with nothing pressed, like qbi_controller_teleop
+(marching in place was on here until 2026-12-11). --march-in-place keeps
+the legs stepping with nothing commanded, for watching a foot lift.
 
 The layout mirrors the gamepad rather than the other way round: WASD is
 TRANSLATION (the pad's left stick) and z/c is rotation (its right stick X).
@@ -287,14 +286,9 @@ def main(argv=None):
     handler = KeyboardHandler(tap_grace=kb_args.tap_grace,
                               key_timeout=kb_args.key_timeout)
     try:
-        # Marching in place is ON here and off in qbi_controller_teleop.
-        # This is the bench tool: a repeatable foot lift with the robot
-        # going nowhere is exactly what you want to watch while tuning, and
-        # exactly what you do not want underfoot the rest of the time.
-        # Passed as a DEFAULT rather than a literal argv entry, so
-        # --no-march-in-place still works from here.
-        return teleop_main(rest, input_handler=handler,
-                           defaults={"march_in_place": True})
+        # Marching in place follows params.MARCH_IN_PLACE (off), as in
+        # qbi_controller_teleop; --march-in-place turns it on for a run.
+        return teleop_main(rest, input_handler=handler)
     finally:
         # teleop_main stops the handler itself, but only once it has got as
         # far as building one. An early bail (bad port, safety refusing to

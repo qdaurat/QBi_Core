@@ -32,6 +32,9 @@ class TargetBearing:
     offset_frac: float
     closeness: float
     confidence: float
+    # Where the person's HEAD is, vertically: -1 top of the frame .. +1
+    # bottom (taken 10% down from the top of the box). For aiming the eyes.
+    head_frac: float = 0.0
 
     @property
     def is_centered(self):
@@ -54,8 +57,42 @@ class CameraGeometry:
 
     @classmethod
     def from_camera(cls, camera):
+        """Geometry of the frames the camera HANDS OUT, i.e. after its
+        rotation. camera.width/height and the intrinsics describe the
+        sensor's landscape image; a 90/270 rotation makes the frame portrait,
+        and leaving K unrotated put the centre at x=640 of a 720-wide frame
+        -- a person dead ahead read as -25 deg."""
         K, D = camera.camera_matrix()
-        return cls(K, D, camera.width, camera.height)
+        return cls.rotated(K, D, camera.width, camera.height,
+                           getattr(camera, "rotate", 0))
+
+    @classmethod
+    def rotated(cls, K, D, width, height, rotate):
+        """Intrinsics for the image rotated `rotate` degrees clockwise."""
+        K = np.asarray(K, dtype=np.float64)
+        D = np.zeros(5) if D is None else np.asarray(D, dtype=np.float64).ravel()
+        fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+        rotate %= 360
+        if rotate == 0:
+            return cls(K, D, width, height)
+        if rotate == 180:
+            new = (fx, fy, width - 1 - cx, height - 1 - cy)
+            size = (width, height)
+        elif rotate == 90:      # clockwise: (x, y) -> (H-1-y, x)
+            new = (fy, fx, height - 1 - cy, cx)
+            size = (height, width)
+        elif rotate == 270:     # counter-clockwise: (x, y) -> (y, W-1-x)
+            new = (fy, fx, cy, width - 1 - cx)
+            size = (height, width)
+        else:
+            raise ValueError(f"rotate must be 0/90/180/270, not {rotate}")
+        Kr = np.array([[new[0], 0.0, new[2]], [0.0, new[1], new[3]], [0.0, 0.0, 1.0]])
+        # Radial terms do not care about rotation. The tangential ones do and
+        # are tiny on this lens, so they are dropped rather than remapped.
+        Dr = D.copy()
+        if rotate != 180 and Dr.size >= 4:
+            Dr[2:4] = 0.0
+        return cls(Kr, Dr, *size)
 
     def bearing(self, detection):
         """Convert a Detection into a TargetBearing."""
@@ -75,7 +112,17 @@ class CameraGeometry:
             offset_frac=max(-1.0, min(1.0, dx / half_width)) if half_width else 0.0,
             closeness=min(1.0, detection.height / self.height) if self.height else 0.0,
             confidence=detection.confidence,
+            head_frac=self._head_frac(detection),
         )
+
+    def _head_frac(self, detection):
+        if not self.height:
+            return 0.0
+        y1 = getattr(detection, "y1", None)
+        if y1 is None:
+            y1 = detection.center[1] - detection.height / 2.0
+        head = y1 + 0.1 * detection.height
+        return max(-1.0, min(1.0, (head - self.height / 2.0) / (self.height / 2.0)))
 
     def undistort_point(self, x, y):
         """Map one distorted pixel back to its ideal position."""

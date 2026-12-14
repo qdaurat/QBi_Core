@@ -1,48 +1,40 @@
 {
   "leg": "FL",
-  "when": "2026-12-11T23:20:05",
+  "when": "2026-12-12T01:09:15",
   "joints": {
     "fl_hip_aa": {
-      "offset": 10.55,
+      "offset": 8.44,
       "dir": -1,
-      "raw_travel_1": -34.37,
-      "raw_travel_2": 66.36,
+      "raw_travel_1": -32.26,
+      "raw_travel_2": 77.34,
       "errors": [],
       "warnings": [],
-      "end_1_deg": 34.37,
-      "end_2_deg": -66.36
+      "end_1_deg": 32.26,
+      "end_2_deg": -77.34
     },
     "fl_hip_fe": {
-      "offset": 100.37,
+      "offset": 102.13,
       "dir": -1,
-      "raw_travel_1": -47.99,
-      "raw_travel_2": 44.56,
+      "raw_travel_1": -92.29,
+      "raw_travel_2": 0.0,
       "errors": [],
-      "warnings": [
-        "safe range 0..90 reaches past the measured stops -44.6..48.0: the gait can drive this joint into its stop"
-      ],
-      "end_1_deg": 90.44,
-      "end_2_deg": -2.11,
-      "notes": [
-        "zero moved by +42.5 deg from the crouch pose (qbi_zero_from_pose, hip_fe +90 / knee -180)"
-      ]
+      "warnings": [],
+      "end_1_deg": 92.29,
+      "end_2_deg": -0.0
     },
     "fl_knee": {
-      "offset": -90.0,
+      "offset": -91.14,
       "dir": -1,
-      "raw_travel_1": 98.17,
-      "raw_travel_2": -82.71,
+      "raw_travel_1": 181.41,
+      "raw_travel_2": 0.0,
       "errors": [],
-      "warnings": [
-        "safe range -180..0 reaches past the measured stops -98.2..82.7: the gait can drive this joint into its stop",
-        "the joint's range crosses the servo's 0/4095 seam (raw 186.5 / 5.6 deg): re-seat the horn so the middle sits nearer raw 0"
-      ],
-      "end_1_deg": -180.17,
-      "end_2_deg": 0.71,
+      "warnings": [],
+      "end_1_deg": -148.41,
+      "end_2_deg": 33.0,
       "notes": [
-        "zero moved by -82.0 deg from the crouch pose (qbi_zero_from_pose, hip_fe +90 / knee -180)",
-        "servo Homing_Offset +1096 steps (rollover moved out of the knee's travel); offset shifted to keep every angle the same"
-      ]
+        "2026-12-11: stops are with KNEE_STRAIGHT_DEG 33 (straight leg = +33); offset is the measured straight-leg one"
+      ],
+      "knee_straight_deg": 33.0
     }
   }
 }

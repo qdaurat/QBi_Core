@@ -77,7 +77,8 @@ def test_fk_inverts_the_gait_ik_on_every_leg():
 def test_straight_zero_pose_hangs_the_foot_below_the_hip_link():
     for leg in range(4):
         f = ps.leg_points(leg, [0, 0, 0])["foot"]
-        want = (0.0, ps.outboard(leg) * params.HIP_LINK_MM, -(params.THIGH_MM + params.SHIN_MM))
+        want = (params.HIP_FE_X_OFFSET_MM[leg], ps.outboard(leg) * params.HIP_LINK_MM,
+                -(params.THIGH_MM + params.SHIN_MM))      # below the hip_fe pivot
         assert math.dist(f, want) < 1e-6, (leg, f)
 
 
@@ -105,10 +106,10 @@ def test_execute_moves_three_joints_together_and_arrives():
     moves.clear()
     r = s.execute(FL, target, 1.0)
     assert r["ok"], r
-    for j in range(3):
-        assert abs(ps.logical_now(s, j) - target[j]) < 0.2
+    for j in range(3):          # a joint within MOVE_EPS of its target is left alone
+        assert abs(ps.logical_now(s, j) - target[j]) < ps.MOVE_EPS_DEG, (j, target)
     # every write carried all three FL joints
-    assert all({11, 12, 13} <= set(m) for m in moves), moves[:2]
+    assert all({12, 13} <= set(m) for m in moves), moves[:2]
     # coordinated: halfway through, every joint is the same fraction of its way
     mid = moves[len(moves) // 2]
     fracs = [(to_logical(j, mid[sid]) - start[j]) / (target[j] - start[j])

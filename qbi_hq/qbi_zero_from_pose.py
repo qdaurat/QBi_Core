@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import qbi_robot_parameters as params  # noqa: E402
 from qbi_factory_setup.calibration_solver import raw_deg  # noqa: E402
 from qbi_hq.qbi_leg_calibration import write_params  # noqa: E402
-from qbi_hq.qbi_jog_joint import RECORDS, to_logical  # noqa: E402
+from qbi_hq.qbi_jog_joint import RECORDS, to_logical, zero_shift  # noqa: E402
 
 HIP_FE, KNEE = 1, 2
 REFERENCE = {HIP_FE: 90.0, KNEE: -180.0}
@@ -58,18 +58,20 @@ def solve(index, steps, record, reference):
     """New zero for one joint. Returns a dict with the old reading, the
     shift, the new offset and the record's stops moved by the shift."""
     d, off = params.MOTOR_DIRS[index], params.CALIB_OFFSETS[index]
+    zs = zero_shift(index)                 # KNEE_STRAIGHT_DEG on a knee
     now = to_logical(index, steps)
+    moved = 0.0 if record is None else zs - float(record.get("knee_straight_deg", 0.0))
     if record is not None:
-        lo = min(record["end_1_deg"], record["end_2_deg"])
-        hi = max(record["end_1_deg"], record["end_2_deg"])
+        lo = min(record["end_1_deg"], record["end_2_deg"]) + moved
+        hi = max(record["end_1_deg"], record["end_2_deg"]) + moved
         now = unwrap_near(now, lo, hi)
     shift = reference - now
-    new_off = round(wrap180(raw_deg(steps) - reference * d), 2)
+    new_off = round(wrap180(raw_deg(steps) - (reference - zs) * d), 2)
     out = {"now": round(now, 1), "shift": round(shift, 1),
            "old_offset": off, "new_offset": new_off, "warnings": []}
     if record is not None:
-        out["end_1_deg"] = round(record["end_1_deg"] + shift, 2)
-        out["end_2_deg"] = round(record["end_2_deg"] + shift, 2)
+        out["end_1_deg"] = round(record["end_1_deg"] + moved + shift, 2)
+        out["end_2_deg"] = round(record["end_2_deg"] + moved + shift, 2)
         new_lo, new_hi = sorted((out["end_1_deg"], out["end_2_deg"]))
         nearest = min((new_lo, new_hi), key=lambda s: abs(s - reference))
         if abs(nearest - reference) > WARN_FROM_STOP_DEG:
@@ -77,7 +79,7 @@ def solve(index, steps, record, reference):
                                    "the nearest stop -- is the joint really where the "
                                    "reference pose says?")
         other = new_hi if nearest == new_lo else new_lo
-        if abs(other) > 15.0:
+        if abs(other - zs) > 15.0:
             out["warnings"].append(f"the other stop lands at {other:.0f} deg, not near 0 "
                                    "(straight / vertical)")
     return out
@@ -167,6 +169,8 @@ def main(argv=None):
                     rj["offset"] = plan[i]["new_offset"]
                     rj["end_1_deg"] = plan[i]["end_1_deg"]
                     rj["end_2_deg"] = plan[i]["end_2_deg"]
+                    if name.endswith("knee"):
+                        rj["knee_straight_deg"] = zero_shift(i)
                     rj.setdefault("notes", []).append(
                         f"zero moved by {plan[i]['shift']:+.1f} deg from the crouch pose "
                         f"(qbi_zero_from_pose, hip_fe {args.hip_fe:+.0f} / knee {args.knee:+.0f})")

@@ -334,16 +334,26 @@ def test_trot_lifts_DIAGONAL_pairs_not_lateral_ones():
     side far worse -- and that is exactly what setting WALK_DUTY to 0.5 and
     leaving the crawl's quarter-cycle offsets alone produces."""
     phases, duty = gait_schedule("trot")
-    for i in range(60):
-        ph = i / 60
+    all_down = 0
+    n = 600
+    for i in range(n):
+        ph = i / n
         up = [l for l, off in enumerate(phases) if ((ph + off) % 1.0) >= duty]
-        assert len(up) == 2, f"trot should lift exactly 2 feet, got {up} at {ph}"
+        # duty > 0.5 adds an all-feet-down window after each pair lands
+        # (TROT_DUTY 0.60: 40% in the air, 10% all down, twice a cycle)
+        assert len(up) in (0, 2), f"trot should lift 0 or 2 feet, got {up} at {ph}"
+        if not up:
+            all_down += 1
+            continue
         a, b = up
         assert (a in LEFT_LEGS) != (b in LEFT_LEGS), (
             f"{[LEG_NAMES[x] for x in up]} are on the SAME side -- that is a "
             f"pace, not a trot")
         assert (a in FRONT_LEGS) != (b in FRONT_LEGS), (
             f"{[LEG_NAMES[x] for x in up]} are the same end -- that is a bound")
+    want = 2.0 * max(0.0, duty - 0.5)
+    assert abs(all_down / n - want) < 0.01, (
+        f"all four down {all_down / n:.3f} of the cycle, expected {want:.3f}")
 
 
 def test_each_gait_meets_its_own_support_invariant():
@@ -401,7 +411,9 @@ def test_corrections_fade_in_with_the_stand_up():
     backward kick before it had risen at all, and at unlimited servo speed
     a real lurch rather than a cosmetic one.
     """
-    offset = params.STANCE_X_OFFSET_MM
+    # A fixed 55mm, not params.STANCE_X_OFFSET_MM: at 0 (feet under the hips,
+    # 2026-12-11) there is nothing to fade and the budget below would be 0.
+    offset = 55.0
     engine = GaitEngine(stance_x_offset_mm=offset, body_shift_y_mm=16.0,
                         march_in_place=True)
     engine.set_command(0.0, 0.0)
@@ -480,8 +492,8 @@ def test_stance_offset_is_absolute_not_relative_to_a_bench_pose():
     # shin's absolute angle is t2 + t3, and the whole thing is negated
     # relative to the pre-REP-103 form of this formula.
     t1, t2, t3 = (math.radians(a) for a in ik.solve_leg_ik(x, y, z, FL))
-    fk_x = -(params.THIGH_MM * math.sin(t2)
-             + params.SHIN_MM * math.sin(t2 + t3))
+    fk_x = params.HIP_FE_X_OFFSET_MM[FL] - (params.THIGH_MM * math.sin(t2)
+                                            + params.SHIN_MM * math.sin(t2 + t3))
     assert abs(fk_x - offset) < 1e-6, (
         f"IK/FK round-trip put the foot at {fk_x:.3f}mm, not {offset}mm -- "
         f"the frame is not what the offset assumes")
@@ -786,9 +798,14 @@ def test_turning_commands_real_lateral_travel():
         assert abs(vy) > 1.0, (
             f"{LEG_NAMES[leg]} got {vy:.3f}mm of lateral travel -- that is "
             f"skid steer, the feet have to scrub to make up the rest")
-        assert abs(vy) > abs(vx), (
-            f"{LEG_NAMES[leg]}: lateral {abs(vy):.1f}mm should exceed "
-            f"fore/aft {abs(vx):.1f}mm at these body proportions")
+        # The stroke runs along the tangent, whose angle the body sets (49.7
+        # deg at BODY_WIDTH 73, 44.9 at the measured 100.2) -- far from skid
+        # steer's 0, and lateral is never a small remainder.
+        got = math.degrees(math.atan2(abs(vy), abs(vx)))
+        want = abs(engine.turn_stroke_angles_deg[leg])
+        assert abs(got - want) < 0.5 and got > 30.0, (
+            f"{LEG_NAMES[leg]}: stroke {got:.1f}deg from fore/aft, the tangent "
+            f"at these body proportions is {want:.1f}deg")
 
 
 def test_turn_and_stride_superpose_into_a_curve():
@@ -1170,7 +1187,10 @@ def test_all_commands_stay_in_safe_range():
     for stride in (-1.0, -0.5, 0.0, 0.5, 1.0):
         for turn in (-1.0, 0.0, 1.0):
             for strafe in (-1.0, 0.0, 1.0):
-                for height in (120.0, 150.0, 175.0):
+                # The real stand height, not a fixed 175: at 175 (above the
+                # 170 stand, 2026-12-11) stride-back + turn + strafe all at
+                # full dip RR hip_fe to -2.5. Walking never runs above stand.
+                for height in (120.0, 150.0, params.STAND_HEIGHT_MM):
                     engine = settled(stride=stride, turn=turn, strafe=strafe,
                                      height=height)
                     for _ in range(120):

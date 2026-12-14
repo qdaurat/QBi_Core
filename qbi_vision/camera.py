@@ -15,13 +15,14 @@ import time
 import cv2
 import numpy as np
 
+import qbi_robot_parameters as params
+
 DEFAULT_WIDTH = 1280
 DEFAULT_HEIGHT = 720
 DEFAULT_FPS = 10
 
-# The camera is mounted upside-down on QBi, so frames get rotated 180 by
-# default. Pass rotate=0 if you remount it.
-DEFAULT_ROTATE = 90
+# How the camera is mounted: params.CAMERA_ROTATE_DEG (90, clockwise).
+DEFAULT_ROTATE = params.CAMERA_ROTATE_DEG
 
 # The IMX708's auto-exposure starts fully closed: the first frame off a
 # freshly opened pipeline is black, and brightness only settles after ~0.5s.

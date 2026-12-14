@@ -277,7 +277,7 @@ class GaitEngine:
         self.gait = gait
         self.phases, self.duty = gait_schedule(gait)
         check_schedule(gait, self.phases, self.duty)
-        self.frequency = WALK_FREQ
+        self.frequency = params.TROT_FREQ if gait == "trot" else WALK_FREQ
 
         # Where the body changes sides. A pure function of the swing
         # schedule, so it is worked out once here rather than searched for

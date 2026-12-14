@@ -9,6 +9,7 @@ Consumers get a TargetBearing (or None) plus how stale it is, so a behavior
 can decide for itself when to stop trusting an old sighting.
 """
 
+import qbi_robot_parameters as params
 import threading
 import time
 
@@ -22,12 +23,14 @@ class VisionSource:
     """Camera + detector + tracker running on their own thread."""
 
     def __init__(self, rate_hz=8.0, width=1280, height=720, fps=30,
-                 rotate=180, imgsz=320, conf=0.4, threads=2,
+                 rotate=None, imgsz=320, conf=0.4, threads=2,
                  annotate=False, verbose=True):
         self.rate_hz = rate_hz
         self.annotate = annotate
         self.verbose = verbose
 
+        if rotate is None:
+            rotate = params.CAMERA_ROTATE_DEG
         self.camera = Camera(width=width, height=height, fps=fps,
                              rotate=rotate, verbose=verbose)
         self.detector = PersonDetector(confidence=conf, image_size=imgsz,
