@@ -154,7 +154,7 @@ def test_saved_poses_round_trip():
 
 def test_http_server_answers_state_and_plan():
     from http.server import ThreadingHTTPServer
-    from qbi.apps.leg_poser import make_handler
+    from qbi.demos.leg_poser import make_handler
     s = session()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(s))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -244,7 +244,7 @@ def test_unpowered_leg_in_a_multi_leg_plan_is_refused():
 
 def test_http_execute_takes_one_leg_or_several():
     from http.server import ThreadingHTTPServer
-    from qbi.apps.leg_poser import make_handler
+    from qbi.demos.leg_poser import make_handler
     s = session()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(s))
     threading.Thread(target=srv.serve_forever, daemon=True).start()

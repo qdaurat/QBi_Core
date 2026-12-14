@@ -9,7 +9,7 @@ From bytes on the wire to a CSV row:
   - FeetechQBi.read_states / read_state: decoding, reply error byte included.
   - ServoDriver.poll_group / read_all_states: chain rotation, fresh results,
     a bus error as "all missing" rather than an exception.
-  - ServoLog.
+  - ServoLog, and the servo_status table (one sync-read, never retried).
 
 The decoded bytes are a real reply from servo 11: position 2030, 7.3 V,
 26 C, no faults.
@@ -321,3 +321,34 @@ def test_servo_log_writes_ok_and_failed_rows():
     assert float(good["measured_deg"]) == 20.0
     assert float(good["error_deg"]) == 5.0, "commanded - measured"
     assert bad["ok"] == "0" and bad["temperature_c"] == "" and bad["joint"] == params.JOINT_NAMES[1]
+
+
+# -- the servo_status table ---------------------------------------------------
+
+def test_status_table_flags_a_silent_chain():
+    from qbi.monitor.servo_status import StatusTable
+    table = StatusTable(params.JOINT_NAMES, params.SERVO_IDS,
+                        lambda i, steps: 0.0, chains=params.SERVO_CHAINS,
+                        color=False)
+    fl = set(params.SERVO_CHAINS["FL"])
+    for t in range(40):
+        table.update([None if i in fl else make_state() for i in range(12)],
+                     now=float(t))
+    text = table.render(now=40.0)
+    assert "whole FL chain" in text, text
+    assert text.count("<- no reply") == 3, text
+    assert "9/12 answered" in text
+
+
+def test_status_read_is_one_sync_read_without_retries():
+    from qbi.monitor.servo_status import read_once
+    bus = FakeBus(silent={params.SERVO_IDS[0]})
+    states = read_once(driver_with(bus))
+    assert len(bus.sync_calls) == 1 and bus.single_calls == []
+    assert states[0] is None and states[1] is not None
+
+
+def test_status_read_turns_a_bus_error_into_all_missing():
+    from qbi.monitor.servo_status import read_once
+    states = read_once(driver_with(FakeBus(explode=True)))
+    assert states == [None] * 12

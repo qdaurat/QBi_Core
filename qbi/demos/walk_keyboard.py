@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Walk QBi from the keyboard.
 
-    python3 -m qbi.apps.walk_keyboard                 # dry run, no servos
-    python3 -m qbi.apps.walk_keyboard --hardware      # really move
-    python3 -m qbi.apps.walk_keyboard --hardware --servo-log run.csv
-    python3 -m qbi.apps.walk_keyboard --stride 0.5    # open loop, stdin not a tty
+    python3 -m qbi.demos.walk_keyboard                 # dry run, no servos
+    python3 -m qbi.demos.walk_keyboard --hardware      # really move
+    python3 -m qbi.demos.walk_keyboard --hardware --servo-log run.csv
+    python3 -m qbi.demos.walk_keyboard --stride 0.5    # open loop, stdin not a tty
 
 Keys are momentary, like a stick: the robot moves while one is held and
 coasts to a stop when it is let go. One movement key at a time; the newest

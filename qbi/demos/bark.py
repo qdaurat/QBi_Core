@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The demo: find a person, look at them, walk up to them, bark.
 
-    python3 -m qbi.apps.bark_demo                 # dry run: no servos
-    python3 -m qbi.apps.bark_demo --stream        # + live video :8080
-    python3 -m qbi.apps.bark_demo --hardware      # really walk
+    python3 -m qbi.demos.bark                 # dry run: no servos
+    python3 -m qbi.demos.bark --stream        # + live video :8080
+    python3 -m qbi.demos.bark --hardware      # really walk
 
 What it does, over and over:
   SEARCHING   nobody in view: turns in place in short bursts, pausing between

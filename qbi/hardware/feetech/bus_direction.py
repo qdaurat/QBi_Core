@@ -58,9 +58,9 @@ class GpioDirection(BusDirection):
 
     echoes = True
 
-    def __init__(self, verbose=True):
-        self.gpio = params.BUS_DIRECTION_GPIO
-        self.chip = params.BUS_DIRECTION_CHIP
+    def __init__(self, gpio=None, chip=None, verbose=True):
+        self.gpio = params.BUS_DIRECTION_GPIO if gpio is None else gpio
+        self.chip = params.BUS_DIRECTION_CHIP if chip is None else chip
         self.verbose = verbose
         self._handle = None
         self._import_error = None
@@ -119,6 +119,12 @@ class GpioDirection(BusDirection):
     def end_transmit(self):
         if self._handle is not None:
             self._lgpio.gpio_write(self._handle, self.gpio, RECEIVE)
+
+    def read_level(self):
+        """The pin's current level, for bus bring-up; None when not open."""
+        if self._handle is None:
+            return None
+        return self._lgpio.gpio_read(self._handle, self.gpio)
 
     def close(self):
         if self._handle is None:

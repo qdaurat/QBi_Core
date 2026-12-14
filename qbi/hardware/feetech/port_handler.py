@@ -27,6 +27,13 @@ class PortHandler:
     # window at 250k: -20..+40 us.
     TIMED_RELEASE_MARGIN_US = 10.0
 
+    # The same margin for a servo still at the factory 1 Mbaud (factory setup
+    # only). There the working window is only -15..0 us, so the default
+    # misses every reply; mid-window still drops the odd one, which is why
+    # factory setup writes blind at 1M and checks at the bus baud. Set per
+    # instance: port.TIMED_RELEASE_MARGIN_US = PortHandler.MARGIN_AT_1M_US
+    MARGIN_AT_1M_US = -7.5
+
     def __init__(self, port=params.SERIAL_PORT, baud=params.BAUD_RATE,
                  timeout=params.BUS_READ_TIMEOUT_S,
                  direction=None, tx_tail_us=0.0, verbose=False):
@@ -86,6 +93,15 @@ class PortHandler:
     @property
     def is_open(self):
         return self.ser is not None
+
+    def describe(self):
+        if self.direction.echoes:
+            how = (f"half-duplex, BUS_DIR on GPIO{self.direction.gpio} "
+                   f"(gpiochip{self.direction.chip})")
+        else:
+            how = "direction handled by the adapter"
+        tail = f", tx tail {self.tx_tail_us:.0f}us" if self.tx_tail_us else ""
+        return f"{self.port_name} @ {self.baud} baud, {how}{tail}"
 
     def write_bytes(self, data):
         """Send a packet, then hand the bus back to the servos.

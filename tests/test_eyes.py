@@ -1,4 +1,4 @@
-"""qbi.eyes and the eyes apps. No panel, no I2C.
+"""qbi.eyes and the eyes programs. No panel, no I2C.
 
 What is pinned: the pixel -> chip-byte packing (get it wrong and the eye is
 scrambled, not just rotated); the gaze sign (+x is the ROBOT's left, so both
@@ -16,9 +16,9 @@ import urllib.request
 from dataclasses import replace
 from http.server import ThreadingHTTPServer
 
-import qbi.apps.eyes as eyes_app
+import qbi.eyes.run as eyes_app
 from qbi import params
-from qbi.apps.eyes_gui import command_for, make_handler
+from qbi.demos.eyes_gui import command_for, make_handler
 from qbi.eyes.animator import EyeAnimator
 from qbi.eyes.command_link import CommandServer, EyesClient
 from qbi.eyes.eye_shape import FIELDS, SIDES, EyeShape

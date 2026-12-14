@@ -2,7 +2,7 @@
 
 Every app that moves the robot drives one of these. Input comes from a `pad`
 object shaped like a gamepad (see PAD_AXES / PAD_BUTTONS); the keyboard app
-(`qbi.apps.walk_keyboard.KeyboardHandler`) is the one in use. Without a pad,
+(`qbi.demos.walk_keyboard.KeyboardHandler`) is the one in use. Without a pad,
 or with one that is not connected, the loop walks on `manual_stride`,
 `manual_turn` and `manual_strafe`, which is how the person-following
 behaviors steer.

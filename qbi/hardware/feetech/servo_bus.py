@@ -90,6 +90,11 @@ class FeetechQBi:
         self.runstop = runstop
         self.runstop_guard = None
 
+    @property
+    def port(self):
+        """The underlying PortHandler, for bus bring-up and tuning."""
+        return self._port_handler
+
     def open(self):
         self._port_handler.open()
         self._start_runstop_guard()
@@ -151,6 +156,22 @@ class FeetechQBi:
             return None
         model_number = self.read_reg(servo_id, "Model_Number")
         return model_number if model_number is not None else 0
+
+    def scan(self, id_range=range(0, 50)):
+        """IDs in id_range that answer a ping. 0-49 covers the factory ID 1
+        and the robot's 11-43; each miss costs one read timeout."""
+        return [servo_id for servo_id in id_range if self.ping(servo_id) is not None]
+
+    def get_position_limits(self, servo_id):
+        """Firmware position limits (EEPROM), raw steps; None where unread."""
+        lo = self.read_reg(servo_id, "Min_Position_Limit")
+        hi = self.read_reg(servo_id, "Max_Position_Limit")
+        return lo, hi
+
+    def set_eeprom_lock(self, servo_id, locked):
+        """Lock 0 lets EEPROM writes persist; written while locked, a value
+        lives only until power-off."""
+        self.write_reg(servo_id, "Lock", 1 if locked else 0)
 
     # -- motion --------------------------------------------------------------
 

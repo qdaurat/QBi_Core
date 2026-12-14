@@ -14,8 +14,12 @@ matters more than polish elsewhere. README.md has the commands.
   params`); every file location in `qbi/paths.py`. Don't hardcode either.
   The user edits params on the robot directly: change only the lines you mean
   to, never copy a whole file over the robot's.
-- **Runnable programs** go in `qbi/apps/` (or the package they serve, e.g.
-  `qbi.calibration.jog`) with an argparse CLI and `main(argv=None)`.
+- **Runnable programs**: demos in `qbi/demos/`, others in the package they
+  serve (`qbi.eyes.run`, `qbi.calibration.jog`) with an argparse CLI and `main(argv=None)`.
+  One-off build / repair tools that write servo EEPROM go in `qbi/factory/`
+  (order in its `__init__`); add every runnable module to
+  `tests/test_apps.py`, and one a person runs to `qbi/cli.py` and
+  `pyproject.toml`'s scripts (the `qbi_<name>` commands).
 - **Anything that can move the robot is a dry run unless `--hardware`.**
 - **Tests** go in `tests/`, pytest, no hardware. `python3 -m pytest` before
   landing a gait / IK / bus / behavior / safety change.
@@ -63,7 +67,7 @@ matters more than polish elsewhere. README.md has the commands.
   `mpg123 -o alsa -a plughw:N,0` (the default device is HDMI; without
   `-o alsa` mpg123 tries JACK and segfaults).
 - **Eyes**: two SSD1306 on their own buses, left `i2c-0`, right `i2c-3`,
-  both 0x3C. One process (`qbi.apps.eyes`, the `qbi-eyes` service) owns
+  both 0x3C. One process (`qbi.eyes.run`, the `qbi-eyes` service) owns
   them; everything else sends it commands over an abstract socket
   (`eyes/command_link.py`).
 - **Never plug the Pi's USB-C supply in with the PHAT fitted.**

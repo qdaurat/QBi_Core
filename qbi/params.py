@@ -29,6 +29,11 @@ BUS_TX_TAIL_US = 0.0
 # control tick (20 ms): a failed read costs the whole timeout.
 BUS_READ_TIMEOUT_S = 0.005
 
+# Return_Delay_Time (EEPROM, units of 2 us) written by
+# `qbi.factory.bus_bringup --set-return-delay`. The servos measurably answer
+# ~40-80 us after our stop bit whatever it is set to.
+BUS_RETURN_DELAY = 250
+
 # Goal speed written with every position. 0 = UNLIMITED (not stopped). A
 # limit makes the joints lag the gait and the robot jitters in place.
 SERVO_SPEED = 0
@@ -238,7 +243,7 @@ CAMERA_ROTATE_DEG = 270
 # Keyed by the ROBOT's own left/right. Each eye has its own I2C bus on the
 # PHAT (left J10 -> i2c-0, right J11 -> i2c-3), both at 0x3C. "pins" is the
 # side the panel's header is on, seen from the front; the wrong one draws
-# that eye upside down. Check with: python3 -m qbi.apps.eyes --test-pattern
+# that eye upside down. Check with: python3 -m qbi.eyes.run --test-pattern
 EYES_PANELS = {
     "left": {"bus": 0, "address": 0x3C, "pins": "left"},
     "right": {"bus": 3, "address": 0x3C, "pins": "right"},

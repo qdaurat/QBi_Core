@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Leg poser: plan a leg pose in the browser, check it, then EXECUTE it.
 
-    python3 -m qbi.apps.leg_poser                        # simulated servos
-    python3 -m qbi.apps.leg_poser --hardware --legs FL   # the real FL leg
+    python3 -m qbi.demos.leg_poser                        # simulated servos
+    python3 -m qbi.demos.leg_poser --hardware --legs FL   # the real FL leg
 
 then open  http://<pi>:8083  on a laptop.
 

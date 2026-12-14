@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """QBi's eyes: two OLEDs that blink, glance around and pull faces.
 
-    python3 -m qbi.apps.eyes                  # idle eyes, listening for commands
-    python3 -m qbi.apps.eyes --happy          # a mood (see --list)
-    python3 -m qbi.apps.eyes --play wink look_left
-    python3 -m qbi.apps.eyes --look 1 0       # +X = the ROBOT's left, +Y = up
-    python3 -m qbi.apps.eyes --ascii --demo   # every mood + gesture, no panel needed
-    python3 -m qbi.apps.eyes --test-pattern   # is each panel the right way up?
+    python3 -m qbi.eyes.run                  # idle eyes, listening for commands
+    python3 -m qbi.eyes.run --happy          # a mood (see --list)
+    python3 -m qbi.eyes.run --play wink look_left
+    python3 -m qbi.eyes.run --look 1 0       # +X = the ROBOT's left, +Y = up
+    python3 -m qbi.eyes.run --ascii --demo   # every mood + gesture, no panel needed
+    python3 -m qbi.eyes.run --test-pattern   # is each panel the right way up?
 
 One process owns both panels. Run this again while it is up and it only
 forwards the mood / gesture / look to it and exits -- the same way other

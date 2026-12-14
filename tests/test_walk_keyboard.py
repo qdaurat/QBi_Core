@@ -7,7 +7,7 @@ parts that need a real tty (cbreak, select on stdin) are not exercised.
 
 import time
 
-from qbi.apps.walk_keyboard import KeyboardHandler, MOVEMENT_KEYS
+from qbi.demos.walk_keyboard import KeyboardHandler, MOVEMENT_KEYS
 from qbi.behavior.controller import PAD_AXES, PAD_BUTTONS
 
 
@@ -128,7 +128,7 @@ def test_a_fresh_press_does_not_inherit_the_repeat_timeout():
 # -- gait tuning options ---------------------------------------------------------
 
 def _tuning(*argv):
-    from qbi.apps.walk_keyboard import build_parser
+    from qbi.demos.walk_keyboard import build_parser
     return build_parser().parse_args(list(argv))
 
 

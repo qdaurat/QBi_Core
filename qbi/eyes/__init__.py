@@ -1,6 +1,6 @@
 """QBi's eyes: two portrait SSD1306 OLEDs, each a white rounded eye + black pupil.
 
-One process (`python3 -m qbi.apps.eyes`) owns both panels; everything else
+One process (`python3 -m qbi.eyes.run`) owns both panels; everything else
 sends it one-line commands through qbi.eyes.command_link:
 
     from qbi.eyes.command_link import EyesClient

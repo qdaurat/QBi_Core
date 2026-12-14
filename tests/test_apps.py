@@ -11,15 +11,22 @@ import pytest
 from qbi import paths
 
 MODULES = [
-    "qbi.apps.bark_demo",
-    "qbi.apps.eyes",
-    "qbi.apps.eyes_gui",
-    "qbi.apps.walk_keyboard",
-    "qbi.apps.leg_poser",
+    "qbi.demos.bark",
+    "qbi.eyes.run",
+    "qbi.demos.eyes_gui",
+    "qbi.demos.walk_keyboard",
+    "qbi.demos.leg_poser",
     "qbi.calibration.leg_calibration",
     "qbi.calibration.jog",
     "qbi.calibration.zero_from_pose",
     "qbi.runstop.daemon",
+    "qbi.factory.bus_bringup",
+    "qbi.factory.servo_id",
+    "qbi.factory.scan",
+    "qbi.factory.servo_registers",
+    "qbi.factory.calibrate_camera",
+    "qbi.monitor.servo_status",
+    "qbi.monitor.check_battery",
 ]
 
 

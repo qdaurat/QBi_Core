@@ -6,7 +6,7 @@
 #   ./setup.sh check       report what is and is not set up; changes nothing
 #   ./setup.sh <step>...   only those steps
 #
-# Steps: packages python boot libcamera audio services
+# Steps: packages python command boot libcamera audio services
 # Run it as your normal user from the repo root; it uses sudo where it must.
 # Safe to run again: every step checks before it changes anything.
 # The boot step needs a reboot to take effect.
@@ -89,6 +89,22 @@ for mod in ("torch", "ultralytics"):
 EOF
 }
 
+# -- the qbi command ------------------------------------------------------------
+# Editable install: `qbi_bark` runs this checkout, so a git pull or a params
+# edit applies without reinstalling. --no-deps: never let pip touch numpy/OpenCV.
+step_command() {
+  say "qbi commands"
+  (cd "$REPO" && python3 -m pip install --user --no-deps --no-build-isolation \
+     --break-system-packages -q -e .)
+  check_command
+}
+
+check_command() {
+  if command -v qbi_bark >/dev/null; then ok "qbi commands ($(dirname "$(command -v qbi_bark)"); \`qbi\` lists them)"
+  elif [ -x "$HOME/.local/bin/qbi_bark" ]; then todo "qbi commands installed but ~/.local/bin is not on PATH: log out and back in"
+  else todo "qbi commands not installed (./setup.sh command)"; fi
+}
+
 # -- boot config (PHAT, camera, eyes) -------------------------------------------
 BOOT_BLOCK="$BEGIN
 [all]
@@ -98,8 +114,8 @@ dtoverlay=
 # main I2C (INA226 battery monitor, IMU) at 400 kHz
 dtparam=i2c_arm=on
 dtparam=i2c_arm_baudrate=400000
-# camera on CAM1
-dtoverlay=imx708,cam1
+# camera: the firmware finds it on CAM0 or CAM1 and loads its overlay
+camera_auto_detect=1
 # servo bus: UART0 on GPIO14/15 -> /dev/ttyAMA0. No ,ctsrts: GPIO17 is BUS_DIR.
 dtoverlay=uart0-pi5
 # lidar header J9: UART4 on GPIO12/13 -> /dev/ttyAMA4
@@ -131,6 +147,10 @@ step_boot() {
   printf '\n%s\n' "$BOOT_BLOCK" >> "$tmp"
   # SPI0 CE1 is GPIO7, the right eye's SCL: SPI must be off
   sed -i 's/^dtparam=spi=on/#dtparam=spi=on  # off for QBi: GPIO7 is the right eye/' "$tmp"
+  # a camera pinned to one connector would stop auto-detection finding it
+  # on the other: leave the choice to camera_auto_detect
+  sed -i -e 's/^camera_auto_detect=0/#&  # QBi: auto-detected/' \
+         -e 's/^dtoverlay=imx708\(.*\)/#&  # QBi: auto-detected/' "$tmp"
   if ! sudo cmp -s "$tmp" "$CONFIG"; then sudo cp "$tmp" "$CONFIG"; todo "config.txt updated (reboot)"
   else ok "config.txt has the QBi block"; fi
   rm -f "$tmp"
@@ -151,7 +171,7 @@ step_boot() {
 # Ubuntu's libcamera 0.2 cannot drive a Pi 5 camera. Raspberry Pi's fork is
 # only packaged for Raspberry Pi OS, so it is built here (~10 min on 3 cores):
 # the PiSP pipeline and the GStreamer plugin only, into ~/.local/libcamera.
-# qbi.apps.bark_demo loads it by itself; other tools need:  source ~/.local/libcamera/env.sh
+# qbi.demos.bark loads it by itself; other tools need:  source ~/.local/libcamera/env.sh
 step_libcamera() {
   say "libcamera $LIBCAMERA_TAG"
   if [ -f "$LIBCAMERA_PREFIX/env.sh" ]; then ok "installed in $LIBCAMERA_PREFIX"; return; fi
@@ -175,6 +195,24 @@ export GST_PLUGIN_PATH=$gst\${GST_PLUGIN_PATH:+:\$GST_PLUGIN_PATH}
 EOF
   rm -rf "$HOME/.cache/gstreamer-1.0"
   ok "built and installed"
+}
+
+# Which connector the camera sensor bound on (camera_auto_detect picks it).
+# On the Pi 5, CAM1 is RP1's I2C controller at ...80000, CAM0 at ...88000.
+check_camera_port() {
+  local dev name path port
+  for dev in /sys/bus/i2c/devices/*-001a /sys/bus/i2c/devices/*-0010 /sys/bus/i2c/devices/*-0036; do
+    [ -e "$dev/name" ] || continue
+    name=$(cat "$dev/name"); path=$(readlink -f "$dev")
+    case "$path" in
+      *80000.i2c*) port=CAM1 ;;
+      *88000.i2c*) port=CAM0 ;;
+      *) port="unknown connector" ;;
+    esac
+    ok "camera $name on $port"
+    return
+  done
+  todo "no camera sensor found (check the ribbon cable, then reboot)"
 }
 
 check_libcamera() {
@@ -217,7 +255,7 @@ After=multi-user.target
 Type=simple
 User=$USER
 WorkingDirectory=$REPO
-ExecStart=/usr/bin/python3 -u -m qbi.apps.eyes
+ExecStart=/usr/bin/python3 -u -m qbi.eyes.run
 Restart=always
 RestartSec=2
 Nice=10
@@ -237,6 +275,7 @@ check() {
   ((n)) || ok "all apt packages"
   for g in dialout i2c audio; do id -nG "$USER" | tr ' ' '\n' | grep -qx "$g" && ok "group $g" || todo "group $g"; done
   say "python"; check_python
+  say "qbi commands"; check_command
   say "boot"
   local missing=0 line
   while IFS= read -r line; do
@@ -255,7 +294,7 @@ check() {
   done
   scan=$(i2cdetect -y 1 2>/dev/null || true)
   [[ "$scan" == *" 40"* ]] && ok "INA226 battery monitor (i2c-1 0x40)" || todo "no INA226 on i2c-1"
-  say "camera"; check_libcamera
+  say "camera"; check_camera_port; check_libcamera
   say "audio"
   grep -qE "USB-Audio|USB Audio|UACDemo" /proc/asound/cards && ok "USB speaker present" || todo "no USB speaker"
   say "services"
@@ -271,12 +310,12 @@ check() {
 
 main() {
   cd "$REPO"
-  if [ $# -eq 0 ]; then set -- packages python boot libcamera audio services; fi
+  if [ $# -eq 0 ]; then set -- packages python command boot libcamera audio services; fi
   for s in "$@"; do
     case "$s" in
       check) check ;;
-      packages|python|boot|libcamera|audio|services) "step_$s" ;;
-      *) echo "unknown step: $s (packages python boot libcamera audio services check)"; exit 2 ;;
+      packages|python|command|boot|libcamera|audio|services) "step_$s" ;;
+      *) echo "unknown step: $s (packages python command boot libcamera audio services check)"; exit 2 ;;
     esac
   done
   if [[ " $* " == *" boot "* ]]; then echo; echo "Reboot for the boot config to take effect."; fi

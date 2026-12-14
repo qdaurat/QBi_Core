@@ -8,7 +8,7 @@ speed; ramp_from_measured() is what keeps the first command after torque-on
 from being a lurch.
 """
 
-from qbi.apps.walk_keyboard import build_parser
+from qbi.demos.walk_keyboard import build_parser
 from qbi.behavior.controller import RobotController, CONTROL_DT, CONTROL_HZ
 # Imported for its coordination math only -- module import opens no port.
 from qbi.hardware.servo_driver import ServoDriver

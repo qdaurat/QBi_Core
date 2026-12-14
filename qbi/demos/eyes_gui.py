@@ -2,9 +2,9 @@
 """Browser page to try the eyes: every mood, every gesture, and a pad to
 make them look anywhere.
 
-    python3 -m qbi.apps.eyes_gui            # then open http://<pi>:8084
-    python3 -m qbi.apps.eyes_gui --port 8090
-    python3 -m qbi.apps.eyes_gui --no-start # only talk to eyes already running
+    python3 -m qbi.demos.eyes_gui            # then open http://<pi>:8084
+    python3 -m qbi.demos.eyes_gui --port 8090
+    python3 -m qbi.demos.eyes_gui --no-start # only talk to eyes already running
 
 It sends the same one-line commands any behavior sends (EyesClient), so what
 works here works from code. If no eyes are running it starts them itself and
@@ -181,9 +181,9 @@ def main(argv=None):
     if not eyes_running():
         if args.no_start:
             print("No eyes running; the page will say so until they are "
-                  "(python3 -m qbi.apps.eyes).")
+                  "(python3 -m qbi.eyes.run).")
         else:
-            print("Starting the eyes: python3 -m qbi.apps.eyes")
+            print("Starting the eyes: python3 -m qbi.eyes.run")
             eyes = start_eyes()
             if eyes is None:
                 print("The eyes did not start (see above); the page will "

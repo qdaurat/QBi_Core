@@ -4,7 +4,7 @@ Steering is proportional on the vision bearing; approach speed is
 proportional to how far the target's `closeness` (bbox height / frame
 height) is from the setpoint. A lost person makes the robot hold still for
 a grace period rather than charge toward where they were. Barks on
-acquiring someone and again on arriving. Driven by `qbi.apps.bark_demo`.
+acquiring someone and again on arriving. Driven by `qbi.demos.bark`.
 """
 
 import time

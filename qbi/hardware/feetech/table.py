@@ -89,3 +89,16 @@ STS_SMS_SERIES_ENCODINGS_TABLE = {
     "Present_Position": 15,
     "Present_Velocity": 15,
 }
+
+
+# Baud_Rate register code for each supported baud.
+STS_SMS_SERIES_BAUDRATE_TABLE = {
+    1_000_000: 0,
+    500_000: 1,
+    250_000: 2,
+    128_000: 3,
+    115_200: 4,
+    57_600: 5,
+    38_400: 6,
+    19_200: 7,
+}

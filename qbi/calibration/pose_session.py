@@ -1,6 +1,6 @@
 """Backend of the leg poser: plan a leg pose, check it, execute it.
 
-No HTTP here: qbi.apps.leg_poser's page only draws what this returns, so
+No HTTP here: qbi.demos.leg_poser's page only draws what this returns, so
 every number on screen is testable.
 
 A plan comes from JOINT angles (always) or a FOOT position (only in foot

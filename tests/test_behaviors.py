@@ -280,7 +280,7 @@ def test_head_frac_runs_top_to_bottom():
 def test_eyes_look_toward_the_person_in_the_eyes_own_frame():
     """Bearing offset is + to the RIGHT of the image; the eyes' +x is the
     ROBOT's left. A person on the robot's right must send the eyes to -x."""
-    from qbi.apps.bark_demo import eye_aim
+    from qbi.demos.bark import eye_aim
     right = TargetBearing(0.3, 17.0, 0.6, 0.3, 0.9, head_frac=-0.5)
     x, y = eye_aim(right)
     assert x == -0.6 and y == 0.5, (x, y)
@@ -296,7 +296,7 @@ class StubEyes:
 
 
 def demo_rig(**kwargs):
-    from qbi.apps.bark_demo import FindFollowBark
+    from qbi.demos.bark import FindFollowBark
     vision, voice, eyes = StubVision(), StubVoice(), StubEyes()
     controller = RobotController(verbose=False)
     controller.gait.set_stand(True)
@@ -351,7 +351,7 @@ def test_demo_lost_is_confused_then_searches_again():
 
 
 def test_demo_runs_without_eyes():
-    from qbi.apps.bark_demo import FindFollowBark
+    from qbi.demos.bark import FindFollowBark
     vision = StubVision()
     controller = RobotController(verbose=False)
     behavior = FindFollowBark(controller, vision, eyes=None, voice=StubVoice(), verbose=False)

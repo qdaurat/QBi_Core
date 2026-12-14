@@ -69,6 +69,11 @@ def resolve_line(name):
     return None
 
 
+def missing_lines():
+    """Alert names with no audio file in sounds/voice/ yet."""
+    return [name for name in VOICE_LINES if resolve_line(name) is None]
+
+
 class Voice:
     """Speaks alerts through the USB speaker.
 
@@ -101,6 +106,20 @@ class Voice:
     @property
     def available(self):
         return self.card is not None and bool(self._aplay or self._mpg123)
+
+    def set_volume(self, percent):
+        """Set the speaker's PCM volume, 0-100. True on success."""
+        if self.card is None:
+            return False
+        try:
+            subprocess.run(
+                ["amixer", "-c", str(self.card), "-q", "set", "PCM", f"{int(percent)}%"],
+                check=True, capture_output=True, timeout=5)
+            return True
+        except Exception as exc:
+            if self.verbose:
+                print(f"Voice: could not set volume: {exc}")
+            return False
 
     # -- playback ----------------------------------------------------------
 

@@ -85,7 +85,7 @@ def eyes_running(address=params.EYES_SOCKET):
 
 
 def start_eyes(wait_s=5.0):
-    """Start `python3 -m qbi.apps.eyes` if no eyes are running.
+    """Start `python3 -m qbi.eyes.run` if no eyes are running.
 
     Returns the Popen to stop later (terminate() = SIGTERM, which switches the
     panels off), or None if eyes were already running or did not come up --
@@ -94,7 +94,7 @@ def start_eyes(wait_s=5.0):
     import sys
     if eyes_running():
         return None
-    proc = subprocess.Popen([sys.executable, "-m", "qbi.apps.eyes"])
+    proc = subprocess.Popen([sys.executable, "-m", "qbi.eyes.run"])
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if eyes_running():

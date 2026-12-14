@@ -1,21 +1,36 @@
-# QBi_core — quick guide
+# QBi_Core — quick guide
 
 Quadruped on a Pi 5. Finds a person, eyes look at them, walks up, barks.
 
 ## Setup (once, on the robot)
 
-    cd ~/repos/QBi_core
+    cd ~/repos/QBi_Core
     ./setup.sh check      # shows what's missing, changes nothing
     ./setup.sh            # installs everything (asks for sudo)
     sudo reboot
 
-`./setup.sh` does: apt packages, torch + YOLO, PHAT boot config, builds the
-camera library (~10 min), speaker volume, and the two services:
+`./setup.sh` does: apt packages, torch + YOLO, the `qbi_` commands, PHAT
+boot config, builds the camera library (~10 min), speaker volume, and the
+two services:
 - `qbi-runstop` — the PHAT button. Servos won't move without it.
 - `qbi-eyes` — runs both OLED eyes.
 
-Only one repo's runstop service at a time: running `./setup.sh services`
-here replaces the old QBi_Core one.
+## The qbi_ commands (pip install)
+
+`./setup.sh` installs them; by hand, from the repo root:
+
+    python3 -m pip install --user --no-deps --no-build-isolation --break-system-packages -e .
+
+Then `qbi` lists them and `qbi_bark --hardware` is the same as
+`python3 -m qbi.demos.bark --hardware`; both work. Install once: `-e` points
+the commands at this folder, so a `git pull` or a params edit needs no
+reinstall. `--no-deps` keeps pip away from numpy and OpenCV (pip's builds
+break the camera). If `qbi_bark` is "not found", log out and back in
+(`~/.local/bin` joins PATH at login).
+
+What pip needs in the repo: `pyproject.toml` (name, which packages, and the
+`[project.scripts]` list that makes each `qbi_` command), and the `qbi/`
+folder with an `__init__.py` in it and in every subfolder.
 
 ## Before every run
 
@@ -29,7 +44,7 @@ robot off the ground.
 
 Find, follow, bark (the main demo):
 
-    python3 -m qbi.apps.bark_demo --hardware --stream
+    qbi_bark --hardware --stream
 
 Turns around looking for a person, barks when it sees one, eyes follow
 them, walks up, barks again. Video: http://10.1.10.208:8080
@@ -37,26 +52,26 @@ them, walks up, barks again. Video: http://10.1.10.208:8080
 
 Walk with the keyboard:
 
-    python3 -m qbi.apps.walk_keyboard --hardware --stand
+    qbi_walk --hardware --stand
 
 w/s forward/back, a/d sideways, z/c turn, b bark, t stand/sit, SPACE stop, q quit.
 
 Pose a leg in the browser:
 
-    python3 -m qbi.apps.leg_poser --hardware
+    qbi_poser --hardware
 
 Open http://10.1.10.208:8083, drag the foot or pick a preset, EXECUTE.
 
 Eyes:
 
-    python3 -m qbi.apps.eyes --angry     # change mood (service runs the eyes)
-    python3 -m qbi.apps.eyes_gui         # buttons in the browser, :8084
+    qbi_eyes --angry      # change mood (the qbi-eyes service runs the eyes)
+    qbi_eyes_gui          # buttons in the browser, :8084
 
 ## Tuning the gait
 
 Try settings with keyboard walking; nothing is saved:
 
-    python3 -m qbi.apps.walk_keyboard --hardware --stand --stand-height 160 --stride-mm 45
+    qbi_walk --hardware --stand --stand-height 160 --stride-mm 45
 
 At start it prints the gait, the speed at full stride, and how close a full
 command gets any joint to its limit (`!!` = past it: shorten the stride or
@@ -77,9 +92,30 @@ The demo takes the same options. When a setting works, put it in
 
 ## Calibration (after swapping a servo)
 
-    python3 -m qbi.calibration.leg_calibration --leg FL
-    python3 -m qbi.calibration.zero_from_pose
-    python3 -m qbi.calibration.jog
+    qbi_calibrate_leg --leg FL
+    qbi_zero
+    qbi_jog
+
+## Building a new robot / after a servo swap
+
+These write servo EEPROM or files. In order, skip what doesn't apply:
+
+    qbi_bus_bringup                 # new PHAT: UART, BUS_DIR, echo, ping (--gpio-only = no servos)
+    qbi_servo_id --joint fl_knee    # new servo, ALONE on the bus and loose: ID, 250k, centre, lock
+    qbi_servo_registers             # check SERVO_TUNED_REGISTERS; it prints the --set line to fix
+    #   ... mount the servos and legs ...
+    qbi_calibrate_leg --leg FL
+    qbi_zero
+    qbi_calibrate_camera            # optional, checkerboard, view on :8080
+
+Writes need the runstop daemon running, or `QBI_NO_RUNSTOP=1` in front.
+A replacement FL/RL knee servo has no Homing_Offset: recalibrate that knee.
+
+Diagnostics (read only):
+
+    qbi_scan                        # which ids answer (--baud 1000000 for new servos)
+    qbi_status                      # live table: temp, load, faults, silent servos
+    qbi_battery                     # battery volts off the servos (--all per servo)
 
 ## Tests (no robot needed)
 
