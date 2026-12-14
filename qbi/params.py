@@ -236,10 +236,11 @@ BARK_MIN_GAP_S = 1.1
 # already applies (the device tree gives the IMX708 rotation = 180). Raw
 # sensor frames would need 90. The rotated frame is portrait.
 CAMERA_ROTATE_DEG = 270
-# libcamera's colour tuning for this module. It is a Camera Module 3 Wide
-# NoIR (no infrared filter), which the sensor does not report, so libcamera
-# would pick the plain imx708 file and every picture would come out purple.
-CAMERA_TUNING = "imx708_wide_noir"
+# libcamera's colour tuning. The module has no infrared filter (NoIR), which
+# the sensor does not report, so libcamera would pick the plain imx708 file
+# and every picture would come out purple. imx708_noir was picked over
+# imx708_wide_noir by eye, from snapshots of the same scene.
+CAMERA_TUNING = "imx708_noir"
 # Port of the plain camera stream (qbi.vision.view): MJPEG at /stream.mjpg.
 CAMERA_STREAM_PORT = 8080
 

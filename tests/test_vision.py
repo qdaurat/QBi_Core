@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from qbi import paths
+from qbi import params, paths
 from qbi.vision.camera import Camera, load_intrinsics
 from qbi.vision.detector import Detection
 from qbi.vision.geometry import CameraGeometry
@@ -174,15 +174,16 @@ def test_vision_process_hands_over_the_newest_sighting_without_blocking():
 
 
 def test_the_camera_uses_the_noir_tuning(tmp_path, monkeypatch):
+    assert params.CAMERA_TUNING.endswith("noir"), "plain tuning = purple pictures"
     from qbi import paths
     from qbi.vision import camera
     monkeypatch.setattr(paths, "LIBCAMERA_TUNING_DIR", tmp_path)
     env = {}
     camera.use_tuning(env=env)
     assert env == {}, "no file installed: leave libcamera's own choice"
-    (tmp_path / "imx708_wide_noir.json").write_text("{}")
+    (tmp_path / f"{params.CAMERA_TUNING}.json").write_text("{}")
     camera.use_tuning(env=env)
-    assert env["LIBCAMERA_RPI_TUNING_FILE"] == str(tmp_path / "imx708_wide_noir.json")
+    assert env["LIBCAMERA_RPI_TUNING_FILE"] == str(tmp_path / f"{params.CAMERA_TUNING}.json")
     env = {"LIBCAMERA_RPI_TUNING_FILE": "/mine.json"}
     camera.use_tuning(env=env)
     assert env["LIBCAMERA_RPI_TUNING_FILE"] == "/mine.json", "the user's choice wins"

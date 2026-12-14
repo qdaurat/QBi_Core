@@ -61,7 +61,7 @@ matters more than polish elsewhere. README.md has the commands.
 - **Camera**: Camera Module 3 Wide NoIR (IMX708) on CAM1. The boot config
   loads its overlay on both connectors: `camera_auto_detect` alone misses
   it on some boots. NoIR is not reported by the sensor, so the colour tuning
-  is forced (`CAMERA_TUNING`); without it every picture is purple. Needs
+  is forced (`CAMERA_TUNING`, imx708_noir); without it every picture is purple. Needs
   Raspberry Pi's libcamera from `~/.local/libcamera` (`source ~/.local/libcamera/env.sh`; the demo loads it
   itself). Frames are rotated `CAMERA_ROTATE_DEG` (270) on top of
   libcamera's own 180.
