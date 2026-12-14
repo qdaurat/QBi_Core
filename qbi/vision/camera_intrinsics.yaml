@@ -1,0 +1,18 @@
+# Camera intrinsics for the Arducam Camera Module 3 Wide at 1280x720.
+# Placeholder: with no `calibrated_at` key, qbi.vision.camera ignores this file
+# and estimates K from the lens's 102 deg diagonal FOV instead. A real
+# calibration adds calibrated_at, image_width and image_height.
+
+camera_matrix:
+  - [600.0, 0.0, 640.0]
+  - [0.0, 600.0, 360.0]
+  - [0.0, 0.0, 1.0]
+
+distortion_coefficients:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+
+reprojection_error: 0.0

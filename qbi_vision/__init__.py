@@ -1,1 +1,0 @@
-"""QBi Vision package."""

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qbi"
+version = "0.1.0"
+description = "QBi, a 12-DOF quadruped: find a person, look at them, walk up, bark."
+requires-python = ">=3.10"
+# numpy / OpenCV come from apt on the robot (the GStreamer build); torch +
+# ultralytics from pip. setup.sh installs all of them -- see there.
+
+[tool.setuptools.packages.find]
+include = ["qbi*"]
+
+[tool.setuptools.package-data]
+"qbi" = ["apps/*.html", "calibration/records/*.json", "calibration/poses.json",
+         "vision/*.yaml", "runstop/systemd/*.service"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

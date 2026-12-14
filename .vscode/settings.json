@@ -1,5 +1,0 @@
-{
-    "python.analysis.extraPaths": [
-        "src/qbi_hardware/qbi_hardware"
-    ]
-}
