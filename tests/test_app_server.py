@@ -343,12 +343,18 @@ def test_battery_goes_unknown_rather_than_stale():
 # -- what runs in each mode ---------------------------------------------------------
 
 def test_nothing_moves_without_hardware():
+    """The scripts move the robot by default, so a dry run must say so."""
+    from qbi.demos.bark import build_parser as bark
+    from qbi.demos.walk_keyboard import build_parser as walk
+    parsers = {"teleop": walk(), "hunt": bark()}
     for mode in mr.MODES:
-        for _, arguments in mr.mode_scripts(mode):
-            assert "--hardware" not in arguments
+        for name, arguments in mr.mode_scripts(mode):
+            if name in parsers:
+                assert "--dry-run" in arguments
+                assert not parsers[name].parse_args(arguments[2:]).hardware
         moving = [a for _, a in mr.mode_scripts(mode, hardware=True)]
         if moving:
-            assert "--hardware" in moving[0]
+            assert "--dry-run" not in moving[0]
 
 
 def test_the_real_programs_accept_their_arguments():
@@ -403,9 +409,9 @@ def test_service_files():
     unit = unit_text("qbi", True, 8765, 8080, python="/usr/bin/python3")
     assert "User=qbi\n" in unit and f"WorkingDirectory={paths.REPO}\n" in unit
     assert ("ExecStart=/usr/bin/python3 -u -m qbi.app.server --port 8765 "
-            "--camera-port 8080 --hardware\n") in unit
+            "--camera-port 8080\n") in unit
     assert "{" not in unit.split("[Service]")[1], "unfilled field"
-    assert "--hardware" not in unit_text("qbi", False, 1, 2).split("[Service]")[1]
+    assert "--dry-run\n" in unit_text("qbi", False, 1, 2).split("[Service]")[1]
     assert "<port>8765</port>" in avahi_xml(8765)
     assert "<type>_qbi._tcp</type>" in avahi_xml(8765)
 
@@ -587,7 +593,7 @@ def test_walk_keyboard_takes_the_apps_pad_voice_and_reports_its_controller():
         pad.press("cross")                    # stand
         pad.press("options")                  # then quit
 
-    code = walk_keyboard.main(["--quiet", "--duration", "2"], pad=pad,
+    code = walk_keyboard.main(["--dry-run", "--quiet", "--duration", "2"], pad=pad,
                               voice=voice, on_controller=on_controller)
     assert code == 0
     controller, = seen
@@ -602,7 +608,7 @@ def test_walk_keyboard_without_hooks_uses_the_keyboard(monkeypatch):
     monkeypatch.setattr(walk_keyboard, "_run",
                         lambda args, pad, voice, on_controller: used.append(
                             (pad, voice, on_controller)) or 0)
-    assert walk_keyboard.main(["--quiet"]) == 0
+    assert walk_keyboard.main(["--dry-run", "--quiet"]) == 0
     pad, voice, on_controller = used[0]
     assert isinstance(pad, walk_keyboard.KeyboardHandler)
     assert voice is None and on_controller is None
@@ -695,7 +701,7 @@ def test_bark_demo_hooks(monkeypatch):
         threading.Timer(1.5, stop.set).start()
 
     started = time.monotonic()
-    code = bark.main(["--no-eyes", "--quiet", "--duration", "20"], voice=voice,
+    code = bark.main(["--dry-run", "--no-eyes", "--quiet", "--duration", "20"], voice=voice,
                      stop=stop, on_behavior=on_behavior)
     assert code == 0 and time.monotonic() - started < 10, "stop was ignored"
     behavior, = seen

@@ -1,4 +1,4 @@
-"""QBi's commands: `qbi_bark --hardware` runs `python3 -m qbi.demos.bark --hardware`.
+"""QBi's commands: `qbi_bark --stream` runs `python3 -m qbi.demos.bark --stream`.
 
 Installed by `pip install --user -e .` (setup.sh does it); `qbi` alone lists
 them. Each command starts its module in a fresh interpreter, exactly as

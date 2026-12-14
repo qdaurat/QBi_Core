@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Leg poser: plan a leg pose in the browser, check it, then EXECUTE it.
 
-    python3 -m qbi.demos.leg_poser                        # simulated servos
-    python3 -m qbi.demos.leg_poser --hardware --legs FL   # the real FL leg
+    python3 -m qbi.demos.leg_poser --dry-run              # simulated servos
+    python3 -m qbi.demos.leg_poser --legs FL              # the real FL leg
 
 then open  http://<pi>:8083  on a laptop.
 
@@ -31,6 +31,7 @@ from pathlib import Path
 from qbi import params, paths
 from qbi.calibration.jog import load_limits
 from qbi.calibration.pose_session import PoseSession, SimDriver
+from qbi.options import add_dry_run
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "leg_poser.html"
@@ -103,11 +104,10 @@ def local_addresses():
     return sorted(addrs) or ["<this machine>"]
 
 
-def main(argv=None):
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--hardware", action="store_true",
-                   help="drive the real servos (default: simulated)")
+    add_dry_run(p, "the servos (they are simulated)")
     p.add_argument("--legs", nargs="+", choices=params.LEG_NAMES,
                    default=list(params.LEG_NAMES),
                    help="only power these legs (default: all that answer)")
@@ -117,7 +117,11 @@ def main(argv=None):
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--poses", default=str(paths.POSES_FILE))
     p.add_argument("--serial-port", default=params.SERIAL_PORT)
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     limits = load_limits(args.margin)
 
@@ -132,7 +136,7 @@ def main(argv=None):
             print("No reply (left limp): " + ", ".join(silent))
         session.start_polling()
         server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
-        mode = "REAL servos" if args.hardware else "SIMULATED servos (add --hardware for real)"
+        mode = "REAL servos" if args.hardware else "SIMULATED servos (--dry-run)"
         print(f"Leg poser on {mode}.")
         for a in local_addresses():
             print(f"  open  http://{a}:{args.port}")

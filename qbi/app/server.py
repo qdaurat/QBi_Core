@@ -2,11 +2,11 @@
 """The robot's end of the iPhone/Mac app: one WebSocket for control, voice
 and status.
 
-    python3 -m qbi.app.server              # dry run, real camera
-    python3 -m qbi.app.server --hardware   # the robot moves
+    python3 -m qbi.app.server              # the robot moves
+    python3 -m qbi.app.server --dry-run    # everything but the servos
     python3 -m qbi.app.server --sim        # on a laptop, no robot
 
-    sudo python3 -m qbi.app.server --install --hardware   # start at boot
+    sudo python3 -m qbi.app.server --install   # start at boot
 
 Needs `sudo apt install python3-websockets avahi-daemon` (avahi is what makes
 the app find the robot by itself). The messages are in PROTOCOL.md.
@@ -34,6 +34,7 @@ from qbi import params, paths
 from qbi.app.child_link import AppGamepad, clean_axis
 from qbi.app.mode_runner import MODES, ModeRunner, log, mode_scripts
 from qbi.monitor.battery import percent_from_voltage
+from qbi.options import add_dry_run
 
 SERVICE_NAME = "qbi-app-server.service"
 SERVICE_PATH = Path("/etc/systemd/system") / SERVICE_NAME
@@ -364,13 +365,13 @@ def unit_text(user, hardware, port, camera_port, python=sys.executable):
     flags = f"--port {port} --camera-port {camera_port}"
     return TEMPLATE.read_text().format(
         user=user, repo=paths.REPO, python=python,
-        flags=flags + (" --hardware" if hardware else ""))
+        flags=flags + ("" if hardware else " --dry-run"))
 
 
 def install(args):
     user = os.environ.get("SUDO_USER")
     if os.geteuid() != 0 or not user or user == "root":
-        flag = " --hardware" if args.hardware else ""
+        flag = "" if args.hardware else " --dry-run"
         print("Run it with sudo, from the robot's normal user:\n"
               f"  sudo {sys.executable} -m qbi.app.server --install{flag}")
         return 1
@@ -388,7 +389,7 @@ def install(args):
     subprocess.run(["systemctl", "restart", SERVICE_NAME], check=True)
     print(f"Installed {SERVICE_PATH}, running as {user}"
           + (" with the servos ENABLED." if args.hardware else
-             " in DRY RUN (add --hardware to move).")
+             " in DRY RUN (install without --dry-run to move).")
           + f"\nLogs: journalctl -u {SERVICE_NAME} -f")
     return 0
 
@@ -411,9 +412,7 @@ def build_parser():
     p = argparse.ArgumentParser(
         description="Serve the QBi iPhone/Mac app.",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    p.add_argument("--hardware", action="store_true",
-                   help="let the app drive the real servos (default: the "
-                        "scripts run dry)")
+    add_dry_run(p, "the servos from the app (the scripts run dry)")
     p.add_argument("--sim", action="store_true",
                    help="no robot at all: fake camera, battery, runstop "
                         "and hunt, for working on the app")
@@ -433,9 +432,10 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.sim and (args.hardware or args.install):
-        parser.error("--sim is for development: not with --hardware "
-                     "or --install")
+    if args.sim:
+        if args.install:
+            parser.error("--sim is for development: not with --install")
+        args.hardware = False          # no robot: nothing to move
     if args.install:
         return install(args)
     if args.uninstall:

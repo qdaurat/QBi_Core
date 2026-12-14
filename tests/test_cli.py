@@ -43,3 +43,13 @@ def test_the_script_name_picks_the_module(monkeypatch, argv0):
     monkeypatch.setattr(cli.sys, "argv", [argv0, "--hardware", "--stream"])
     cli.run()
     assert calls[0][1:] == ["-m", "qbi.demos.bark", "--hardware", "--stream"]
+
+
+@pytest.mark.parametrize("module", ["qbi.demos.bark", "qbi.demos.walk_keyboard",
+                                    "qbi.demos.leg_poser", "qbi.app.server"])
+def test_the_robot_moves_unless_dry_run(module):
+    import importlib
+    parser = importlib.import_module(module).build_parser()
+    assert parser.parse_args([]).hardware is True
+    assert parser.parse_args(["--dry-run"]).hardware is False
+    assert parser.parse_args(["--hardware"]).hardware is True   # older commands

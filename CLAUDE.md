@@ -20,7 +20,10 @@ matters more than polish elsewhere. README.md has the commands.
   (order in its `__init__`); add every runnable module to
   `tests/test_apps.py`, and one a person runs to `qbi/cli.py` and
   `pyproject.toml`'s scripts (the `qbi_<name>` commands).
-- **Anything that can move the robot is a dry run unless `--hardware`.**
+- **Programs that move the robot move it by default**; `--dry-run` runs
+  everything but the servos (`qbi/options.py` `add_dry_run`; `--hardware` is
+  still accepted). Internal callers pass `--dry-run` explicitly, and tests
+  always do (`tests/conftest.py` refuses to open the real servo port).
 - **Tests** go in `tests/`, pytest, no hardware. `python3 -m pytest` before
   landing a gait / IK / bus / behavior / safety change.
   `tests/conftest.py` restores every param after each test.

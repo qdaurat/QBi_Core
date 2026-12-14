@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The demo: find a person, look at them, walk up to them, bark.
 
-    python3 -m qbi.demos.bark                 # dry run: no servos
+    python3 -m qbi.demos.bark --dry-run       # no servos
     python3 -m qbi.demos.bark --stream        # + live video :8080
-    python3 -m qbi.demos.bark --hardware      # really walk
+    python3 -m qbi.demos.bark                 # really walk
 
 What it does, over and over:
   SEARCHING   nobody in view: turns in place in short bursts, pausing between
@@ -30,6 +30,7 @@ from qbi.behavior.follow import FollowingPerson, MAX_BEARING_AGE_S
 from qbi.behavior.gait_options import add_gait_options, tune_gait
 from qbi.hardware.gait import GaitEngine
 from qbi import params
+from qbi.options import add_dry_run
 from qbi.vision.libcamera_env import with_libcamera
 
 # Eye moods per state. A missing entry leaves the mood as it is.
@@ -145,8 +146,7 @@ def build_parser():
     p = argparse.ArgumentParser(
         description="Find a person, look at them, walk up, bark.",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    p.add_argument("--hardware", action="store_true",
-                   help="drive the real servos (default is a dry run)")
+    add_dry_run(p)
     p.add_argument("--stream", action="store_true",
                    help="serve the annotated camera feed (http://<robot>:PORT)")
     p.add_argument("--port", type=int, default=8080)

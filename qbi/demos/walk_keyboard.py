@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Walk QBi from the keyboard.
 
-    python3 -m qbi.demos.walk_keyboard                 # dry run, no servos
-    python3 -m qbi.demos.walk_keyboard --hardware      # really move
-    python3 -m qbi.demos.walk_keyboard --hardware --servo-log run.csv
+    python3 -m qbi.demos.walk_keyboard --dry-run       # no servos
+    python3 -m qbi.demos.walk_keyboard                 # really move
+    python3 -m qbi.demos.walk_keyboard --servo-log run.csv
     python3 -m qbi.demos.walk_keyboard --stride 0.5    # open loop, stdin not a tty
 
 Keys are momentary, like a stick: the robot moves while one is held and
@@ -37,7 +37,7 @@ characters keep arriving. After the first press it stays live for
 your local terminal's.
 
 The robot stands still with nothing pressed; --march-in-place keeps the legs
-stepping, for watching a foot lift. Dry run unless --hardware.
+stepping, for watching a foot lift. The robot moves unless --dry-run.
 """
 
 import argparse
@@ -52,6 +52,7 @@ from qbi import params
 from qbi.behavior.controller import RobotController
 from qbi.behavior.gait_options import add_gait_options, tune_gait
 from qbi.hardware.gait import GaitEngine
+from qbi.options import add_dry_run
 
 # Movement key -> (stick axis, value, implies l2). Values are STICK values
 # (+1 up / right); RobotController owns every stick -> body-axis sign.
@@ -224,8 +225,7 @@ def build_parser():
         description="Walk QBi from the keyboard (50 Hz gait loop).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__)
-    p.add_argument("--hardware", action="store_true",
-                   help="drive the real servos (default is a dry run)")
+    add_dry_run(p)
     p.add_argument("--no-safety", action="store_true",
                    help="disable the safety monitor entirely (not recommended)")
     p.add_argument("--no-runstop", action="store_true",
@@ -293,7 +293,7 @@ def build_parser():
     p.add_argument("--servo-log", metavar="PATH", default=None,
                    help="write every servo telemetry sample to this CSV "
                         "(commanded vs measured angle, load, temperature, "
-                        "faults, failed reads); with --hardware only")
+                        "faults, failed reads); not with --dry-run")
     p.add_argument("--tap-grace", type=float, default=TAP_GRACE_S,
                    metavar="SEC",
                    help=f"how long one key press stays live before "
@@ -343,7 +343,7 @@ def _run(args, pad, voice=None, on_controller=None):
             driver.open()
         except Exception as exc:
             print(f"Could not open the servo bus on {args.port}: {exc}")
-            print("Fix the connection, or drop --hardware for a dry run.")
+            print("Fix the connection, or add --dry-run to run without servos.")
             return 1
 
     # One Voice for the process, shared by the safety monitor and the
@@ -369,7 +369,7 @@ def _run(args, pad, voice=None, on_controller=None):
     servo_log = None
     if args.servo_log:
         if driver is None:
-            print("--servo-log needs --hardware (a dry run reads no servos); "
+            print("--servo-log needs the servos (a dry run reads none); "
                   "ignoring it")
         else:
             from qbi.monitor.servo_log import ServoLog

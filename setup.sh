@@ -270,7 +270,7 @@ EOF
   ok "qbi-eyes installed and started"
   # app server: the phone / Mac app's end, as the normal user; it starts the
   # walking and hunt programs itself. Also writes the avahi (Bonjour) file.
-  (cd "$REPO" && sudo python3 -m qbi.app.server --install --hardware)
+  (cd "$REPO" && sudo python3 -m qbi.app.server --install)
   ok "qbi-app-server installed and started"
 }
 

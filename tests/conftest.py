@@ -35,3 +35,20 @@ def restore_params():
 def no_knee_shift(monkeypatch):
     """Run with KNEE_STRAIGHT_DEG = 0, for numbers measured without it."""
     monkeypatch.setattr(params, "KNEE_STRAIGHT_DEG", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def never_the_real_servo_port(monkeypatch):
+    """The programs move the robot unless --dry-run. A test that forgets it
+    must fail here, not walk a robot it happens to run on."""
+    import serial
+
+    real = serial.Serial
+
+    def guarded(port=None, *args, **kwargs):
+        if port == params.SERIAL_PORT:
+            raise AssertionError(f"a test opened the real servo port {port}: "
+                                 f"pass --dry-run")
+        return real(port, *args, **kwargs)
+
+    monkeypatch.setattr(serial, "Serial", guarded)

@@ -2,6 +2,25 @@
 
 Quadruped on a Pi 5. Finds a person, eyes look at them, walks up, barks.
 
+Every program moves the robot; add `--dry-run` to run it without the servos.
+
+## The app service (qbi-app-server)
+
+The phone / Mac app talks to `qbi_app`, which the `qbi-app-server` service
+runs (installed by `./setup.sh`):
+
+    sudo systemctl start qbi-app-server      # start it now
+    sudo systemctl stop qbi-app-server       # stop it
+    sudo systemctl restart qbi-app-server    # after a git pull or params edit
+    sudo systemctl enable qbi-app-server     # start at every boot
+    sudo systemctl disable qbi-app-server    # don't start at boot
+    systemctl status qbi-app-server          # running?
+    journalctl -u qbi-app-server -f          # its log, live
+
+Or stop the service and run it yourself: `qbi_app` (Ctrl+C stops it).
+Stop it before running `qbi_bark`, `qbi_walk` or `qbi_poser`: one program
+owns the servos and camera at a time.
+
 ## Setup (once, on the robot)
 
     cd ~/repos/QBi_Core
@@ -22,8 +41,8 @@ three services:
 
     python3 -m pip install --user --no-deps --no-build-isolation --break-system-packages -e .
 
-Then `qbi` lists them and `qbi_bark --hardware` is the same as
-`python3 -m qbi.demos.bark --hardware`; both work. Install once: `-e` points
+Then `qbi` lists them and `qbi_bark --stream` is the same as
+`python3 -m qbi.demos.bark --stream`; both work. Install once: `-e` points
 the commands at this folder, so a `git pull` or a params edit needs no
 reinstall. `--no-deps` keeps pip away from numpy and OpenCV (pip's builds
 break the camera). If `qbi_bark` is "not found", log out and back in
@@ -38,14 +57,14 @@ folder with an `__init__.py` in it and in every subfolder.
     systemctl is-active qbi-runstop     # must say "active"
 
 Button: press = stop, short press again = resume, hold 2 s = shut down.
-No `--hardware` = dry run, nothing moves. First run of anything: hold the
+The robot moves unless you add `--dry-run`. First run of anything: hold the
 robot off the ground.
 
 ## Demos
 
 Find, follow, bark (the main demo):
 
-    qbi_bark --hardware --stream
+    qbi_bark --stream
 
 Turns around looking for a person, barks when it sees one, eyes follow
 them, walks up, barks again. Video: http://10.1.10.208:8080
@@ -53,12 +72,12 @@ them, walks up, barks again. Video: http://10.1.10.208:8080
 
 Walk with the keyboard:
 
-    qbi_walk --hardware --stand
+    qbi_walk --stand
 
 w/s forward/back, a/d sideways, z/c turn, b bark, t stand/sit, SPACE stop, q quit.
 Pose a leg in the browser:
 
-    qbi_poser --hardware
+    qbi_poser
 
 Open http://10.1.10.208:8083, drag the foot or pick a preset, EXECUTE.
 
@@ -71,11 +90,8 @@ Eyes:
 
 `qbi_app` is the robot's end of the iPhone/Mac app: drive with thumbsticks
 and watch the camera (teleop), start the find-follow-bark hunt, bark, talk
-through the speaker, runstop, battery %. The `qbi-app-server` service runs
-it at boot with `--hardware`:
-
-    systemctl status qbi-app-server
-    journalctl -u qbi-app-server -f
+through the speaker, runstop, battery %. The service that runs it: see the
+top of this file. `qbi_app --dry-run` = the app works but nothing moves.
 
 The app finds the robot by Bonjour (`_qbi._tcp`, via avahi) or its address.
 Ports: WebSocket 8765, camera 8080 (teleop only; the hunt does not stream).
@@ -86,14 +102,13 @@ Try it with no robot (laptop, fake camera and hunt):
     qbi_app --sim
 
 While a mode is running its program owns the servos and the camera: put the
-app in idle (or `sudo systemctl stop qbi-app-server`) before `qbi_bark` or
-`qbi_walk`.
+app in idle (or stop the service) before `qbi_bark` or `qbi_walk`.
 
 ## Tuning the gait
 
 Try settings with keyboard walking; nothing is saved:
 
-    qbi_walk --hardware --stand --stand-height 160 --stride-mm 45
+    qbi_walk --stand --stand-height 160 --stride-mm 45
 
 At start it prints the gait, the speed at full stride, and how close a full
 command gets any joint to its limit (`!!` = past it: shorten the stride or

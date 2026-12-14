@@ -29,7 +29,8 @@ def mode_scripts(mode, hardware=False, sim=False,
                  camera_port=params.APP_CAMERA_PORT):
     """[(name, python arguments)] for a mode. The first one IS the mode: when
     it exits the mode is over. The rest are extras it can live without."""
-    move = ("--hardware",) if hardware else ()
+    # Spelled out both ways: the scripts move the robot unless told not to.
+    move = ("--hardware",) if hardware else ("--dry-run",)
     port = ("--port", str(camera_port))
     if mode == "teleop":
         camera = (("-m", "qbi.app.sim", "--camera") + port if sim else

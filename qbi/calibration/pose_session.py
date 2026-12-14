@@ -77,7 +77,7 @@ def presets(leg):
 
 
 class SimDriver:
-    """Stands in for ServoDriver without --hardware: every servo answers and
+    """Stands in for ServoDriver with --dry-run: every servo answers and
     lands exactly where it is sent. Joints start at their zero, or inside
     their range when 0 is outside it."""
 

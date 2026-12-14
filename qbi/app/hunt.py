@@ -3,7 +3,7 @@
 
     python3 -m qbi.app.hunt --lost-grace 8
 
-Takes every option of qbi_bark (dry run unless --hardware). What this adds
+Takes every option of qbi_bark (the robot moves unless --dry-run). What this adds
 is the server's pipe: quit on request (or SIGTERM) with a clean sit-down,
 barks through the server's speaker, and the current state for the app.
 """
