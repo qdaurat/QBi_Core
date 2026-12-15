@@ -81,7 +81,8 @@ matters more than polish elsewhere. README.md has the commands.
   talk and a child's bark would lock each other out), and those programs
   own the servo bus and camera: one owner at a time, so put the app in idle
   before running another demo. `qbi/app/PROTOCOL.md` is the contract with
-  an already-built app: keep it unchanged.
+  an already-built app: only add to it (an older app ignores new fields).
+  The app's sound buttons are `params.APP_SOUNDS`, sent in every status.
 - **Never plug the Pi's USB-C supply in with the PHAT fitted.**
 - No obstacle avoidance and no fall detection (deliberate): the demo walks
   into furniture, and a robot on its side keeps trying to walk.

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 import urllib.request
 
 import pytest
@@ -54,6 +55,10 @@ class FakeVoice:
 
     def say(self, name, force=False):
         self.played.append(name)
+        return True
+
+    def play_file(self, path):
+        self.played.append(Path(path).name)
         return True
 
     def silence(self):
@@ -472,7 +477,7 @@ def test_the_status_message():
         "hardware": False, "battery": {"percent": 83, "voltage": 8.0},
         "camera": {"running": True, "port": 8080, "path": "/view/stream.mjpg"},
         "robot": None, "runstop": "run", "speaker": True, "talking": False,
-        "notice": ""}
+        "sounds": ["bark", "faah", "stomp", "quack"], "notice": ""}
 
 
 def test_two_phones_do_not_fight_over_the_sticks():
@@ -519,6 +524,29 @@ def test_stand_only_in_teleop_and_bark_anywhere():
     assert client.got[-1]["type"] == "error" and app.runner.sent == []
     command(app, client, type="button", name="bark")
     assert app.speaker.voice.played == ["bark"]
+
+
+def test_the_sounds_are_there_and_play():
+    clock, voice, _, speaker = speaker_rig()
+    assert speaker.sounds() == list(params.APP_SOUNDS), "a sound file is missing"
+    assert speaker.play("quack") and voice.played == ["duck-quack.mp3"]
+    assert not speaker.play("quack"), "mashed: within the gap"
+    clock.now += params.APP_SOUND_MIN_GAP_S
+    assert speaker.play("faah") and voice.silenced >= 2, "cuts off the last"
+    assert speaker.play("bark") and voice.played[-1] == "bark"
+    assert not speaker.play("whistle")
+    speaker.start_talk()
+    clock.now += 10
+    assert not speaker.play("stomp"), "a talk wins"
+
+
+def test_the_app_can_play_the_sounds():
+    _, app = server_rig("hunt")
+    client = FakeClient()
+    command(app, client, type="sound", name="stomp")
+    command(app, client, type="sound", name="whistle")
+    assert app.speaker.voice.played == ["thud-sound.mp3"]
+    assert client.got[-1]["type"] == "error"
 
 
 def test_stop_without_the_daemon_still_stops():

@@ -324,5 +324,13 @@ APP_MAX_QUEUED_AUDIO_S = 0.6
 # A talk with no audio for this long is over.
 APP_TALK_STALE_S = 2.0
 
+# The app's sound buttons, in the order it shows them: name -> file in
+# sounds/. A new entry is a new button; one whose file is missing is left out.
+APP_SOUNDS = {"bark": "dog-bark.mp3", "faah": "fahhh.mp3",
+              "stomp": "thud-sound.mp3", "quack": "duck-quack.mp3"}
+# Shortest gap between two of the other sounds, so a mashed button stutters
+# less (a bark keeps BARK_MIN_GAP_S).
+APP_SOUND_MIN_GAP_S = 0.5
+
 # The pack voltage `qbi_app --sim` shows.
 APP_SIM_PACK_V = 7.9
