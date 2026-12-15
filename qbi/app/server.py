@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 import pwd
+import shutil
 import signal
 import socket
 import statistics
@@ -96,6 +97,37 @@ class Runstop:
         return bool(reply) and "error" not in reply
 
 
+class MacVoice:
+    """--sim on a Mac: the sound buttons play through its speakers (afplay).
+    The microphone does not: that needs the robot's aplay."""
+
+    card = None
+
+    def __init__(self):
+        self._player = shutil.which("afplay")
+        self._playing = None
+        self.available = self._player is not None
+
+    def play_file(self, path):
+        if not self.available or not Path(path).exists():
+            return False
+        self._playing = subprocess.Popen([self._player, str(path)])
+        return True
+
+    def bark(self, force=False):
+        return self.play_file(paths.SOUNDS / params.APP_SOUNDS["bark"])
+
+    def say(self, name, force=False):
+        log(f"voice: {name}")
+        return False
+
+    def silence(self):
+        playing, self._playing = self._playing, None
+        if playing is not None and playing.poll() is None:
+            playing.terminate()
+            playing.wait()
+
+
 class SimRunstop:
     """--sim: a daemon that always works, so Stop and Resume can be tried."""
 
@@ -125,6 +157,7 @@ class AppServer:
         self._driver_seen = 0.0
         self._talker = None
         self._alone_since = None
+        self._sounds = speaker.sounds()
 
     # -- status ----------------------------------------------------------------
 
@@ -144,6 +177,7 @@ class AppServer:
             "runstop": self.runstop.state(),
             "speaker": self.speaker.available,
             "talking": self.speaker.talking,
+            "sounds": self._sounds,
             "notice": runner.notice,
         }
 
@@ -229,6 +263,12 @@ class AppServer:
                 self.runner.request(mode)
             else:
                 await self._error(client, f"unknown mode {mode!r}")
+        elif kind == "sound":
+            name = message.get("name")
+            if name in self._sounds:
+                self.speaker.play(name)
+            else:
+                await self._error(client, f"no sound called {name!r}")
         elif kind == "button":
             await self._button(client, message.get("name"))
         elif kind == "talk":
@@ -252,7 +292,7 @@ class AppServer:
 
     async def _button(self, client, name):
         if name == "bark":
-            self.speaker.bark()
+            self.speaker.play("bark")
         elif name == "stand":
             if not (self.runner.mode == "teleop" and self.runner.send(
                     {"cmd": "button", "name": "stand"})):
@@ -296,7 +336,9 @@ async def serve(args):
 
     runstop = SimRunstop() if args.sim else Runstop()
     if args.sim:
-        speaker, pack = Speaker(), None
+        # On a Mac the robot's speaker is not there: play on the Mac's own.
+        voice = MacVoice() if sys.platform == "darwin" else None
+        speaker, pack = Speaker(voice=voice), None
         battery = Battery(lambda: params.APP_SIM_PACK_V)
     else:
         speaker, pack = Speaker(), PackVoltage()

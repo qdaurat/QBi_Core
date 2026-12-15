@@ -1,4 +1,4 @@
-"""The speaker: the app's microphone, barks and spoken alerts, one at a time.
+"""The speaker: the app's microphone, sounds and spoken alerts, one at a time.
 
 The USB speaker is an exclusive ALSA device, so whoever opens it second gets
 silence. While the server runs everything goes through here, and the rule
@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from qbi import params
-from qbi.monitor.voice import Voice
+from qbi.monitor.voice import SOUNDS_DIR, Voice
 
 # Bytes of microphone audio per second: 16-bit mono.
 PCM_BYTES_PER_S = params.APP_PCM_RATE * 2
@@ -31,6 +31,7 @@ class Speaker:
         self._queued_until = 0.0
         self._last_audio = 0.0
         self._last_bark = None
+        self._last_sound = None
         self._pending = b""
         self.dropped_bytes = 0
 
@@ -49,6 +50,24 @@ class Speaker:
         self._free_device()
         return self.voice.bark(force=True)
 
+    def sounds(self):
+        """The app's sounds there are files for, in the app's order."""
+        return [name for name, file in params.APP_SOUNDS.items()
+                if (SOUNDS_DIR / file).exists()]
+
+    def play(self, name):
+        """One of params.APP_SOUNDS. A new sound cuts off the one playing."""
+        if name == "bark":
+            return self.bark()
+        now = self._clock()
+        if (self.talking or name not in self.sounds()
+                or (self._last_sound is not None
+                    and now - self._last_sound < params.APP_SOUND_MIN_GAP_S)):
+            return False
+        self._last_sound = now
+        self._free_device()
+        return self.voice.play_file(SOUNDS_DIR / params.APP_SOUNDS[name])
+
     def say(self, name):
         if self.talking:
             return False
@@ -64,7 +83,8 @@ class Speaker:
         self._pending = b""
         now = self._clock()
         self._queued_until = self._last_audio = now
-        if not self.available:
+        # No ALSA card (the --sim stand-in): sounds play, the microphone not.
+        if not self.available or getattr(self.voice, "card", None) is None:
             return
         try:
             self._player = self._popen(
