@@ -491,6 +491,23 @@ def test_two_phones_do_not_fight_over_the_sticks():
     assert app.runner.sent[-1]["left_y"] == -1.0, "never handed over"
 
 
+def test_a_drive_screen_left_open_does_not_hold_the_sticks():
+    """An idle device sends centred sticks 20 times a second, forever."""
+    clock, app = server_rig()
+    idle, driver = FakeClient(), FakeClient()
+    command(app, idle, type="drive")
+    command(app, driver, type="drive", left_y=1.0)
+    assert app.runner.sent[-1]["left_y"] == 1.0, "the idle one kept control"
+    for _ in range(40):
+        clock.now += 0.05
+        command(app, idle, type="drive")
+        command(app, driver, type="drive", left_y=1.0)
+    assert all(m["left_y"] == 1.0 for m in app.runner.sent[1:]), \
+        "the idle device's centred sticks stopped the walk"
+    command(app, driver, type="drive")
+    assert app.runner.sent[-1]["left_y"] == 0.0, "the driver can stop"
+
+
 def test_a_drive_carries_every_axis_and_the_pose():
     _, app = server_rig()
     command(app, FakeClient(), type="drive", left_x=0.5, pose=True)

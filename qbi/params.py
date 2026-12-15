@@ -297,7 +297,8 @@ APP_BATTERY_WINDOW = 9
 # Sticks older than this read as centred: a dropped link stops the walk.
 # The app sends 20 a second, so this is six missed in a row.
 APP_DRIVE_STALE_S = 0.3
-# One device drives at a time; another takes over after this much silence.
+# One device drives at a time; another takes over by moving a stick once the
+# driver's have been centred (or silent) this long.
 APP_DRIVER_HOLD_S = 1.0
 # Teleop with nobody connected sits down after this long.
 APP_TELEOP_ORPHAN_S = 30.0

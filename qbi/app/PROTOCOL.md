@@ -33,7 +33,8 @@ pad's L2) the feet stay planted and the same sticks tilt and yaw the body.
 - Send `drive` **20 times a second for as long as the teleop screen is open**,
   centred sticks included. After 0.3 s without one the robot stops walking.
 - A missing axis is 0, not "unchanged".
-- One device drives at a time; another takes over after 1 s of silence.
+- One device drives at a time. Another takes over by moving a stick once the
+  driver's sticks have been centred, or silent, for 1 s.
 
 **Talking**: more than 0.6 s of audio sent ahead is dropped, a talk with no
 audio for 2 s ends, and barks are dropped meanwhile.

@@ -154,7 +154,7 @@ class AppServer:
         self._clock = clock
         self.clients = set()
         self._driver = None          # the client whose sticks count
-        self._driver_seen = 0.0
+        self._driver_moved = 0.0     # when its sticks were last off centre
         self._talker = None
         self._alone_since = None
         self._sounds = speaker.sounds()
@@ -279,15 +279,22 @@ class AppServer:
             await self._error(client, f"unknown message type {kind!r}")
 
     def _drive(self, client, message):
+        # Control goes to whoever moves a stick. A Drive screen left open
+        # sends centred sticks forever, so those never hold it against a
+        # device that moves, and never take it from the one driving.
         now = self._clock()
-        if (self._driver not in (None, client)
-                and now - self._driver_seen < params.APP_DRIVER_HOLD_S):
-            return
-        self._driver, self._driver_seen = client, now
+        axes = {a: clean_axis(message.get(a, 0.0)) for a in AppGamepad.AXES}
+        pose = message.get("pose") is True
+        moving = pose or any(axes.values())
+        if self._driver not in (None, client):
+            if (not moving or now - self._driver_moved
+                    < params.APP_DRIVER_HOLD_S):
+                return
+        self._driver = client
+        if moving:
+            self._driver_moved = now
         if self.runner.mode == "teleop":
-            axes = {a: clean_axis(message.get(a, 0.0)) for a in AppGamepad.AXES}
-            self.runner.send(dict(axes, cmd="drive",
-                                  pose=message.get("pose") is True),
+            self.runner.send(dict(axes, cmd="drive", pose=pose),
                              droppable=True)
 
     async def _button(self, client, name):
