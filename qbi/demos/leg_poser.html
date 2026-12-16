@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QBi leg poser</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --ink: #1d232b; --muted: #6b7480; --line: #dde1e6;
+    --now: #9aa3ad; --plan: #2f6fde; --bad: #c62f2f; --ok: #1f8a4c; --warn: #b26b00;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+           padding: 10px 16px; background: var(--ink); color: #fff; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .tabs { display: flex; gap: 4px; }
+  .tabs button { background: #3a434e; color: #fff; border: 0; padding: 5px 12px;
+                 border-radius: 6px; cursor: pointer; font-weight: 600; }
+  .tabs button.sel { background: var(--plan); }
+  .tabs button:disabled { opacity: .35; cursor: not-allowed; }
+  .tabs button .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+                      margin-left: 5px; vertical-align: middle; background: #8fd3a8; }
+  .tabs button .dot.bad { background: #ff8a8a; }
+  .willmove { font-size: 13px; margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line);
+          border-radius: 99px; padding: 2px 4px 2px 10px; background: #f1f5fd; }
+  .chip.bad { background: #fde7e7; border-color: #f2bcbc; color: var(--bad); }
+  .chip button { border: 0; background: none; cursor: pointer; color: var(--muted); font: inherit; }
+  .pill { padding: 3px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .pill.sim { background: #e9d8a6; color: #5b4500; }
+  .pill.real { background: #f3c0c0; color: #6d0f0f; }
+  .pill.run { background: #bfe5cd; color: #0d4d28; }
+  .pill.stop { background: #f3c0c0; color: #6d0f0f; }
+  .pill.off { background: #555; color: #ddd; }
+  .spacer { flex: 1; }
+  .hold { font-size: 12px; color: #ffd27a; font-weight: 600; }
+  main { padding: 14px 16px; display: grid; gap: 14px; max-width: 1100px; margin: 0 auto; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em;
+              color: var(--muted); margin: 0 0 8px; }
+  .views { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  svg { width: 100%; height: 300px; background: #fbfcfd; border: 1px solid var(--line);
+        border-radius: 8px; touch-action: none; }
+  .caption { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .banner { padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+  .banner.info { background: #fff4dc; color: #6a4700; border: 1px solid #f0d9a4; }
+  .banner.bad { background: #fde7e7; color: #7c1515; border: 1px solid #f2bcbc; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button.b { background: #fff; border: 1px solid var(--line); border-radius: 7px; padding: 6px 11px;
+             cursor: pointer; font: inherit; }
+  button.b:hover:not(:disabled) { border-color: var(--plan); }
+  button.b:disabled { opacity: .45; cursor: not-allowed; }
+  button.preset.bad { border-color: #f2bcbc; color: var(--bad); }
+  button.exec { background: var(--plan); color: #fff; border: 0; font-weight: 700;
+                padding: 9px 20px; font-size: 15px; border-radius: 8px; cursor: pointer; }
+  button.exec:disabled { background: #9db6e6; cursor: not-allowed; }
+  button.relax { background: #fff; color: var(--bad); border: 1px solid var(--bad);
+                 font-weight: 700; padding: 8px 14px; border-radius: 8px; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 4px 6px; }
+  td { padding: 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; width: 64px; }
+  td input { width: 72px; font: inherit; padding: 3px 5px; text-align: right;
+             border: 1px solid var(--line); border-radius: 5px; }
+  tr.bad td input { border-color: var(--bad); color: var(--bad); }
+  .bar { position: relative; height: 18px; min-width: 220px; }
+  .bar .track { position: absolute; top: 7px; left: 0; right: 0; height: 4px; background: #e7eaee; border-radius: 2px; }
+  .bar .allowed { position: absolute; top: 6px; height: 6px; background: #cfe3d6; border-radius: 3px; }
+  .bar .stop { position: absolute; top: 2px; width: 3px; height: 14px; background: #444; }
+  .bar .mk { position: absolute; top: 3px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; }
+  .bar .mk.now { border: 2px solid var(--now); background: #fff; }
+  .bar .mk.plan { background: var(--plan); }
+  .bar .lbl { position: absolute; top: 18px; font-size: 10px; color: var(--muted); transform: translateX(-50%); }
+  .problems { color: var(--bad); font-size: 13px; margin-top: 6px; }
+  .note { font-size: 12px; color: var(--warn); max-width: 260px; }
+  .note.block { color: var(--bad); font-weight: 600; }
+  .result { font-size: 13px; }
+  .result .ok { color: var(--ok); font-weight: 600; }
+  .result .no { color: var(--bad); font-weight: 600; }
+  .pose { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+  .pose button { border: 0; background: #fff; padding: 6px 10px; cursor: pointer; font: inherit; }
+  .pose button.x { color: var(--muted); padding: 6px 8px; border-left: 1px solid var(--line); }
+  input.t { width: 60px; font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; }
+  select { font: inherit; padding: 3px; }
+  @media (max-width: 800px) { .views { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>QBi leg poser</h1>
+  <div class="tabs" id="tabs"></div>
+  <span class="pill" id="mode"></span>
+  <span class="pill" id="runstop"></span>
+  <button class="b" id="resume" style="display:none">Resume</button>
+  <span class="spacer"></span>
+  <span class="hold">HOLD THE ROBOT OFF THE GROUND</span>
+  <span class="pill off" id="conn">connecting</span>
+</header>
+
+<main>
+  <div id="footbanner" class="banner info" style="display:none"></div>
+
+  <section class="panel">
+    <h2>Leg  <span style="text-transform:none;color:var(--ink)">— grey = now, blue = plan. Drag the blue foot.</span></h2>
+    <div class="views">
+      <div>
+        <svg id="side" viewBox="-170 -40 340 260"></svg>
+        <div class="caption">SIDE view, robot's nose to the right ←→ &nbsp; <span id="sidexy"></span></div>
+      </div>
+      <div>
+        <svg id="rear" viewBox="-170 -40 340 260"></svg>
+        <div class="caption">REAR view, standing behind the robot (its left is your left) &nbsp; <span id="rearxy"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="presetpanel">
+    <h2>Presets</h2>
+    <div class="row" id="presets"></div>
+    <label style="display:block;margin-top:6px;font-size:13px">
+      <input type="checkbox" id="alllegs"> apply presets to <b>every powered leg</b> (each leg gets its own, mirrored for left/right)</label>
+    <h2 style="margin-top:12px">My poses</h2>
+    <div class="row" id="poses"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Joints</h2>
+    <table>
+      <thead><tr><th>joint</th><th style="text-align:right">now</th><th style="text-align:right">plan</th>
+        <th>range (green = allowed, bars = stops)</th><th>nudge</th></tr></thead>
+      <tbody id="joints"></tbody>
+    </table>
+    <div class="row" style="margin-top:8px">
+      nudge step
+      <select id="step"><option>1</option><option>2</option><option selected>5</option><option>10</option></select> deg
+    </div>
+    <div class="problems" id="problems"></div>
+  </section>
+
+  <section class="panel">
+    <div class="row">
+      move time <input class="t" id="secs" type="number" min="0.3" max="10" step="0.1" value="1.5"> s
+      <button class="exec" id="exec">EXECUTE</button>
+      <button class="b" id="reset">Reset this leg</button>
+      <button class="b" id="resetall">Reset all legs</button>
+      <button class="b" id="save">Save pose as…</button>
+      <span class="spacer"></span>
+      <button class="relax" id="relax">RELAX ALL</button>
+    </div>
+    <div class="willmove" id="willmove"></div>
+    <div class="result" id="result" style="margin-top:8px"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let S = null;            // last /api/state
+let leg = null;          // selected leg index
+let plans = {};          // leg index -> {joints:[3], points, problems}; kept when switching tabs
+let inFlight = {}, queued = {};
+Object.defineProperty(window, "plan", {get: () => (leg === null ? null : plans[leg] || null),
+                                       set: v => { if (leg !== null) { if (v) plans[leg] = v; else delete plans[leg]; } }});
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  return r.json();
+}
+
+// ---------- polling ----------
+async function poll() {
+  try {
+    S = await api("/api/state");
+    $("conn").textContent = "connected"; $("conn").className = "pill run";
+    if (leg === null || !S.legs[leg].active) {
+      const first = S.legs.findIndex(l => l.active);
+      if (first >= 0 && first !== leg) { leg = first; resetPlan(); }
+    }
+    if (plan === null && leg !== null) resetPlan();
+    // re-check every leg's plan against where that leg is NOW (it may have been moved by hand)
+    for (const k of Object.keys(plans)) {
+      const i = +k;
+      if (!S.legs[i].active) { delete plans[i]; continue; }
+      if (!(drag && i === leg) && !inFlight[i]) requestPlan({joints: plans[i].joints}, i);
+    }
+    render();
+  } catch (e) {
+    $("conn").textContent = "no connection"; $("conn").className = "pill stop";
+  }
+  setTimeout(poll, 300);
+}
+
+function nowJoints(i = leg) { return S.legs[i].joints.map(j => j.now); }
+
+function resetPlan(i = leg) {
+  if (i === null || !S) return;
+  const n = nowJoints(i);
+  if (n.some(v => v === null)) { delete plans[i]; return; }
+  requestPlan({joints: n}, i);
+}
+
+function requestPlan(req, i = leg) {
+  req = Object.assign({}, req, {leg: i});
+  if (inFlight[i]) { queued[i] = req; return; }
+  inFlight[i] = true;
+  api("/api/plan", req).then(p => {
+    inFlight[i] = false;
+    if (p.error) { if (i === leg) $("problems").textContent = p.error; }
+    else { plans[p.leg] = p; render(); }
+    if (queued[i]) { const q = queued[i]; delete queued[i]; requestPlan(q, i); }
+  }).catch(() => { inFlight[i] = false; });
+}
+
+// joints of leg i its plan would move
+function changedOf(i) {
+  const p = plans[i]; if (!p || !S) return 0;
+  return p.joints.filter((v, k) => S.legs[i].joints[k].now !== null &&
+                         Math.abs(v - S.legs[i].joints[k].now) > 0.5).length;
+}
+function pendingLegs() {
+  return Object.keys(plans).map(Number).filter(i => S.legs[i].active && changedOf(i) > 0).sort();
+}
+
+// ---------- drawing ----------
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  parent.appendChild(e); return e;
+}
+// side: screen x = x (forward right), screen y = -z.  rear: screen x = -y, screen y = -z
+const proj = {side: p => [p[0], -p[2]], rear: p => [-p[1], -p[2]]};
+
+function drawLeg(svg, view, pts, color, width) {
+  if (!pts) return;
+  const chain = ["hip", "link", "knee", "foot"].map(k => proj[view](pts[k]));
+  el("polyline", {points: chain.map(c => c.join(",")).join(" "), fill: "none",
+                  stroke: color, "stroke-width": width, "stroke-linecap": "round",
+                  "stroke-linejoin": "round"}, svg);
+  chain.slice(1, 3).forEach(c => el("circle", {cx: c[0], cy: c[1], r: 4, fill: color}, svg));
+}
+
+function drawView(svg, view) {
+  svg.innerHTML = "";
+  // grid
+  for (let v = -150; v <= 150; v += 50)
+    el("line", {x1: v, y1: -40, x2: v, y2: 220, stroke: "#eef0f3"}, svg);
+  for (let v = 0; v <= 200; v += 50)
+    el("line", {x1: -170, y1: v, x2: 170, y2: v, stroke: "#eef0f3"}, svg);
+  if (!S || leg === null) return;
+  // body: the hip sits at one corner of it. Front legs: body runs back
+  // (screen left) in the side view; left legs: body runs to the robot's
+  // right, which is screen right in the rear view.
+  const G = S.geometry, front = leg < 2, left = leg % 2 === 0, pad = 12;
+  if (view === "side") {
+    const w = G.body_length + 2 * pad;
+    el("rect", {x: front ? -G.body_length - pad : -pad, y: -30, width: w, height: 26, rx: 6, fill: "#e4e7eb"}, svg);
+    el("text", {x: front ? 0 : G.body_length, y: -12, "font-size": 10, fill: "#8a939e",
+                "text-anchor": "end"}, svg).textContent = front ? "nose →" : "";
+    if (!front) el("text", {x: 4, y: -12, "font-size": 10, fill: "#8a939e"}, svg).textContent = "← tail";
+  } else {
+    const w = G.body_width + 2 * pad;
+    el("rect", {x: left ? -pad : -G.body_width - pad, y: -30, width: w, height: 26, rx: 6, fill: "#e4e7eb"}, svg);
+    el("text", {x: left ? G.body_width / 2 : -G.body_width / 2, y: -12, "font-size": 10, fill: "#8a939e",
+                "text-anchor": "middle"}, svg).textContent = "body";
+  }
+  el("circle", {cx: 0, cy: 0, r: 5, fill: "#333"}, svg);
+  drawLeg(svg, view, S.legs[leg].points, "#9aa3ad", 7);
+  if (plan) {
+    drawLeg(svg, view, plan.points, plan.problems.length ? "#c62f2f" : "#2f6fde", 4);
+    const f = proj[view](plan.points.foot);
+    const footMode = S.legs[leg].foot_mode;
+    const h = el("circle", {cx: f[0], cy: f[1], r: 9, fill: footMode ? "#2f6fde" : "#c6cdd6",
+                 stroke: "#fff", "stroke-width": 2, style: footMode ? "cursor:grab" : ""}, svg);
+    if (footMode) h.addEventListener("pointerdown", ev => startDrag(ev, svg, view));
+  }
+}
+
+let drag = null;
+function svgPoint(svg, ev) {
+  const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse()); return [p.x, p.y];
+}
+function startDrag(ev, svg, view) {
+  ev.preventDefault();
+  drag = {svg, view, base: plan.points.foot.slice()};
+  svg.setPointerCapture(ev.pointerId);
+}
+function onMove(ev) {
+  if (!drag) return;
+  const [sx, sy] = svgPoint(drag.svg, ev);
+  const f = drag.base.slice();
+  if (drag.view === "side") { f[0] = sx; f[2] = -sy; } else { f[1] = -sx; f[2] = -sy; }
+  drag.base = f;
+  requestPlan({foot: f.map(v => Math.round(v))});
+}
+["side", "rear"].forEach(id => {
+  $(id).addEventListener("pointermove", onMove);
+  $(id).addEventListener("pointerup", () => { drag = null; });
+  $(id).addEventListener("pointercancel", () => { drag = null; });
+});
+
+// ---------- joints table ----------
+function bar(j, planVal) {
+  const lo = j.stops ? j.stops[0] : j.lo, hi = j.stops ? j.stops[1] : j.hi;
+  const a = Math.min(lo, j.lo) - 10, b = Math.max(hi, j.hi) + 10;
+  const pc = v => (100 * (v - a) / (b - a)).toFixed(2) + "%";
+  let h = `<div class="bar"><div class="track"></div>
+    <div class="allowed" style="left:${pc(j.lo)};width:calc(${pc(j.hi)} - ${pc(j.lo)})"></div>`;
+  if (j.stops) h += `<div class="stop" style="left:${pc(j.stops[0])}"></div><div class="stop" style="left:${pc(j.stops[1])}"></div>`;
+  h += `<div class="lbl" style="left:${pc(j.lo)}">${j.lo}</div><div class="lbl" style="left:${pc(j.hi)}">${j.hi}</div>`;
+  if (j.now !== null) h += `<div class="mk now" style="left:${pc(Math.max(a, Math.min(b, j.now)))}"></div>`;
+  if (planVal !== null) h += `<div class="mk plan" style="left:${pc(Math.max(a, Math.min(b, planVal)))}"></div>`;
+  return h + "</div>";
+}
+
+function renderJoints() {
+  const tb = $("joints"); const L = S.legs[leg];
+  const focused = document.activeElement && document.activeElement.dataset.j;
+  tb.innerHTML = "";
+  L.joints.forEach((j, k) => {
+    const pv = plan ? plan.joints[k] : null;
+    const bad = pv !== null && (pv < j.lo || pv > j.hi);
+    const changed = pv !== null && j.now !== null && Math.abs(pv - j.now) > 0.5;
+    const tr = document.createElement("tr");
+    tr.className = (bad ? "bad " : "") + (changed ? "changed" : "");
+    const noteCls = j.movable ? "note" : "note block";
+    tr.innerHTML = `<td>${j.name}${changed ? ' <b style="color:var(--plan)">*</b>' : ""}${j.note ? `<div class="${noteCls}">${j.movable ? "" : "⛔ "}${j.note}</div>` : ""}</td>
+      <td class="num">${j.now === null ? "?" : j.now.toFixed(1)}</td>
+      <td class="num"><input data-j="${k}" type="number" step="0.5" value="${pv === null ? "" : pv.toFixed(1)}"></td>
+      <td>${bar(j, pv)}</td>
+      <td><button class="b" data-n="${k}" data-s="-1">−</button> <button class="b" data-n="${k}" data-s="1">+</button></td>`;
+    tb.appendChild(tr);
+  });
+  tb.querySelectorAll("input").forEach(inp => {
+    inp.addEventListener("change", () => {
+      if (!plan) return;
+      const js = plan.joints.slice(); js[+inp.dataset.j] = parseFloat(inp.value);
+      if (js.every(v => !isNaN(v))) requestPlan({joints: js});
+    });
+    if (focused === inp.dataset.j) inp.focus();
+  });
+  tb.querySelectorAll("button[data-n]").forEach(btn => btn.addEventListener("click", () => {
+    if (!plan) return;
+    const js = plan.joints.slice();
+    js[+btn.dataset.n] = Math.round((js[+btn.dataset.n] + (+btn.dataset.s) * +$("step").value) * 10) / 10;
+    requestPlan({joints: js});
+  }));
+}
+
+// ---------- presets & poses ----------
+function renderPresets() {
+  const L = S.legs[leg]; const box = $("presets"); box.innerHTML = "";
+  if (!L.foot_mode) {
+    box.innerHTML = `<span style="color:var(--muted)">Presets place the foot, so they need foot mode (see the note at the top).</span>`;
+  } else {
+    for (const [name, foot] of Object.entries(L.presets)) {
+      const b = document.createElement("button");
+      b.className = "b preset"; b.textContent = name;
+      b.title = `foot at x ${foot[0]}, y ${foot[1]}, z ${foot[2]} mm`;
+      b.onclick = () => {
+        if (!$("alllegs").checked) return requestPlan({foot});
+        S.legs.forEach((O, i) => {
+          if (O.active && O.foot_mode && O.presets[name]) requestPlan({foot: O.presets[name]}, i);
+        });
+      };
+      box.appendChild(b);
+    }
+  }
+  const pb = $("poses"); pb.innerHTML = "";
+  const mine = Object.entries(S.poses).filter(([, p]) => p.leg === L.name);
+  if (!mine.length) pb.innerHTML = `<span style="color:var(--muted)">None saved for ${L.name} yet — plan a pose, then “Save pose as…”.</span>`;
+  for (const [name, p] of mine) {
+    const w = document.createElement("span"); w.className = "pose";
+    w.innerHTML = `<button title="${p.joints.join(", ")}">${name}</button><button class="x" title="delete">✕</button>`;
+    w.children[0].onclick = () => requestPlan({joints: p.joints});
+    w.children[1].onclick = async () => { if (confirm(`Delete pose "${name}"?`)) await api("/api/pose/delete", {name}); };
+    pb.appendChild(w);
+  }
+}
+
+// ---------- everything else ----------
+function render() {
+  if (!S) return;
+  $("mode").textContent = S.hardware ? "REAL servos" : "SIMULATED";
+  $("mode").className = "pill " + (S.hardware ? "real" : "sim");
+  $("runstop").textContent = S.runstop ? "RUNSTOP" : (S.relaxed ? "relaxed" : "torque on");
+  $("runstop").className = "pill " + (S.runstop ? "stop" : S.relaxed ? "off" : "run");
+  $("resume").style.display = S.runstop ? "" : "none";
+  $("runstop").title = S.relaxed ? "torque is off: move the leg by hand, the grey leg follows. EXECUTE powers it again." : "";
+  $("resume").disabled = !S.runstop_clear;
+
+  const tabs = $("tabs"); tabs.innerHTML = "";
+  S.legs.forEach((L, i) => {
+    const b = document.createElement("button");
+    b.textContent = L.name; b.disabled = !L.active; b.className = i === leg ? "sel" : "";
+    if (plans[i] && changedOf(i) > 0) {
+      const d = document.createElement("span");
+      d.className = "dot" + (plans[i].problems.length ? " bad" : "");
+      d.title = plans[i].problems.length ? "planned, but can't execute" : "planned move";
+      b.appendChild(d);
+    }
+    b.title = L.active ? "" : "not powered (no reply, or not in --legs)";
+    b.onclick = () => { leg = i; if (!plans[i]) resetPlan(i); render(); };
+    tabs.appendChild(b);
+  });
+  if (leg === null) return;
+  const L = S.legs[leg];
+
+  const fb = $("footbanner");
+  if (L.foot_mode) fb.style.display = "none";
+  else {
+    fb.style.display = "";
+    fb.innerHTML = `<b>${L.name}: joints-only mode.</b> Foot dragging and presets are off, and the drawing may not match the real leg, because: ` +
+      L.foot_mode_reasons.join("; ") +
+      `. Fix: <code>python3 -m qbi.calibration.leg_calibration --leg ${L.name} --joints hip_fe knee</code>, holding the MIDDLE at thigh straight down / leg straight.`;
+  }
+
+  drawView($("side"), "side"); drawView($("rear"), "rear");
+  if (plan) {
+    const f = plan.points.foot.map(v => v.toFixed(0));
+    $("sidexy").textContent = `foot x ${f[0]}  z ${f[2]} mm`;
+    $("rearxy").textContent = `foot y ${f[1]}  z ${f[2]} mm`;
+  }
+  if (document.activeElement && document.activeElement.tagName === "INPUT" &&
+      document.activeElement.dataset.j !== undefined) {
+    // don't rebuild the table under the user's cursor; just refresh "now"
+  } else renderJoints();
+  renderPresets();
+
+  const probs = plan ? plan.problems : [];
+  $("problems").textContent = probs.length ? "Can't execute: " + probs.join("; ") : "";
+  const pend = pendingLegs();
+  const joints = pend.reduce((n, i) => n + changedOf(i), 0);
+  const blocked = pend.filter(i => plans[i].problems.length);
+  const ex = $("exec");
+  ex.textContent = S.busy ? "MOVING…" :
+    `EXECUTE (${pend.length} leg${pend.length === 1 ? "" : "s"}, ${joints} joint${joints === 1 ? "" : "s"})`;
+  ex.disabled = pend.length === 0 || blocked.length > 0 || S.busy || S.runstop;
+  const wm = $("willmove");
+  wm.innerHTML = pend.length ? "will move together:" : "";
+  pend.forEach(i => {
+    const c = document.createElement("span");
+    const bad = plans[i].problems.length > 0;
+    c.className = "chip" + (bad ? " bad" : "");
+    c.title = bad ? plans[i].problems.join("; ") : plans[i].joints.join(", ");
+    c.innerHTML = `${S.legs[i].name} · ${changedOf(i)} joint${changedOf(i) === 1 ? "" : "s"}${bad ? " ⛔" : ""}` +
+                  `<button title="drop this leg from the move">✕</button>`;
+    c.querySelector("button").onclick = () => { resetPlan(i); };
+    wm.appendChild(c);
+  });
+  if (blocked.length) {
+    const s = document.createElement("span"); s.style.color = "var(--bad)";
+    s.textContent = "— fix or drop " + blocked.map(i => S.legs[i].name).join(", ") + " to execute";
+    wm.appendChild(s);
+  }
+
+  if (S.last) {
+    $("result").innerHTML = `last move: <span class="${S.last.ok ? "ok" : "no"}">${S.last.message}</span> — ` +
+      S.last.joints.map(r => `${r.joint} asked ${r.asked}, reads ${r.read === null ? "?" : r.read} ` +
+        `<span class="${r.ok ? "ok" : "no"}">${r.ok ? "✓" : "✗"}</span>`).join(" &nbsp; ");
+  }
+}
+
+$("exec").onclick = async () => {
+  const pend = pendingLegs();
+  if (!pend.length) return;
+  $("exec").disabled = true; $("exec").textContent = "MOVING…";
+  const send = {};
+  pend.forEach(i => { send[i] = plans[i].joints; });
+  const r = await api("/api/execute", {plans: send, seconds: +$("secs").value});
+  if (!r.ok) $("result").innerHTML = `<span class="no">${r.message}</span>`;
+};
+$("reset").onclick = () => resetPlan();
+$("resetall").onclick = () => { Object.keys(plans).forEach(k => resetPlan(+k)); };
+$("relax").onclick = async () => {
+  if (!confirm("Turn torque OFF on every powered servo? The robot DROPS.")) return;
+  const r = await api("/api/relax", {}); $("result").textContent = r.message;
+};
+$("resume").onclick = async () => { const r = await api("/api/resume", {}); $("result").textContent = r.message; resetPlan(); };
+$("save").onclick = async () => {
+  if (!plan) return;
+  const name = prompt(`Save the planned ${S.legs[leg].name} pose as:`);
+  if (!name) return;
+  const r = await api("/api/pose/save", {name, leg, joints: plan.joints});
+  $("result").textContent = r.message;
+};
+
+poll();
+</script>
+</body>
+</html>

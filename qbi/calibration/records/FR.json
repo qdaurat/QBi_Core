@@ -1,0 +1,42 @@
+{
+  "leg": "FR",
+  "when": "2026-12-12T01:09:53",
+  "joints": {
+    "fr_hip_aa": {
+      "offset": 8.17,
+      "dir": -1,
+      "raw_travel_1": 25.93,
+      "raw_travel_2": -78.49,
+      "errors": [],
+      "warnings": [
+        "safe range -30..30 reaches past the measured stops -25.9..78.5: the gait can drive this joint into its stop"
+      ],
+      "end_1_deg": -25.93,
+      "end_2_deg": 78.49
+    },
+    "fr_hip_fe": {
+      "offset": -81.91,
+      "dir": 1,
+      "raw_travel_1": 90.26,
+      "raw_travel_2": -0.09,
+      "errors": [],
+      "warnings": [],
+      "end_1_deg": 90.26,
+      "end_2_deg": -0.09
+    },
+    "fr_knee": {
+      "offset": 9.32,
+      "dir": 1,
+      "raw_travel_1": -180.44,
+      "raw_travel_2": -0.09,
+      "errors": [],
+      "warnings": [],
+      "end_1_deg": -147.44,
+      "end_2_deg": 32.91,
+      "notes": [
+        "2026-12-11: stops are with KNEE_STRAIGHT_DEG 33 (straight leg = +33); offset is the measured straight-leg one"
+      ],
+      "knee_straight_deg": 33.0
+    }
+  }
+}

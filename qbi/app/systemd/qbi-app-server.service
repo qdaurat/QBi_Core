@@ -1,0 +1,27 @@
+# The QBi app server: lets the iPhone/Mac app drive the robot.
+# Installed by:  ./setup.sh services  (sudo python3 -m qbi.app.server --install)
+# (the fields in braces are filled in at install time.)
+[Unit]
+Description=QBi app server
+After=network-online.target qbi-runstop.service sound.target
+Wants=network-online.target qbi-runstop.service
+
+[Service]
+Type=simple
+# The normal user, because the Python packages live in its ~/.local.
+User={user}
+# A service has no login session, so the device access a desktop login is
+# handed has to be asked for: audio = speaker, video = camera, i2c = battery
+# monitor and eyes, dialout = servo UART and BUS_DIR.
+SupplementaryGroups=audio video i2c dialout
+WorkingDirectory={repo}
+# The camera children load Raspberry Pi's libcamera themselves.
+ExecStart={python} -u -m qbi.app.server {flags}
+Restart=always
+RestartSec=2
+# SIGTERM reaches the children too, and each sits the robot down before it
+# exits. Give them the time.
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

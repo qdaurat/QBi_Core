@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+# YOLO weights: downloaded by setup.sh (Ultralytics, AGPL-3.0)
+models/*.pt
+models/*.part
+.venv/
+.DS_Store
+.pytest_cache/
+# per robot and per mounting; regenerate with the IMU tool
+qbi/hardware/imu/imu_mounting.json
+# your own voice-alert recordings (alerts just print without them)
+sounds/voice/

@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qbi"
+version = "0.1.0"
+description = "QBi, a 12-DOF quadruped: find a person, look at them, walk up, bark."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+# numpy / OpenCV come from apt on the robot (the GStreamer build); torch +
+# ultralytics from pip. setup.sh installs all of them -- see there.
+
+# `qbi_bark`, `qbi_walk`, ... (`qbi` lists them): see qbi/cli.py. No
+# dependencies listed on purpose, so `pip install` never pulls opencv-python
+# or numpy 2.
+[project.scripts]
+qbi = "qbi.cli:main"
+qbi_bark = "qbi.cli:run"
+qbi_walk = "qbi.cli:run"
+qbi_poser = "qbi.cli:run"
+qbi_eyes = "qbi.cli:run"
+qbi_eyes_gui = "qbi.cli:run"
+qbi_app = "qbi.cli:run"
+qbi_calibrate_leg = "qbi.cli:run"
+qbi_zero = "qbi.cli:run"
+qbi_jog = "qbi.cli:run"
+qbi_status = "qbi.cli:run"
+qbi_battery = "qbi.cli:run"
+qbi_scan = "qbi.cli:run"
+qbi_bus_bringup = "qbi.cli:run"
+qbi_servo_id = "qbi.cli:run"
+qbi_servo_registers = "qbi.cli:run"
+qbi_calibrate_camera = "qbi.cli:run"
+
+[tool.setuptools.packages.find]
+include = ["qbi*"]
+
+[tool.setuptools.package-data]
+"qbi" = ["demos/*.html", "calibration/records/*.json", "calibration/poses.json",
+         "vision/*.yaml", "runstop/systemd/*.service", "app/*.md",
+         "app/systemd/*.service"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
